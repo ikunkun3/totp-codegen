@@ -1,0 +1,229 @@
+---
+name: totp-codegen
+description: 本地离线生成 TOTP 验证码（2FA / 两步验证 / 动态口令），零第三方依赖，密钥用系统密钥环加密。Use when the user needs a 2FA code, TOTP code, one-time password, authenticator code, 动态口令, 验证码, 两步验证, two-factor code, OTP, or when a login flow demands a 6-digit verification code and the user has stored the secret locally. Also use when GitHub / npm / Cloudflare / AWS / Vercel login hits sudo mode or 2FA and needs the code filled automatically. 与 gh2fa.ps1 的关系：那是本机旧版 PowerShell 实现，本 skill 是跨平台 Python 重写，支持多账号、时钟偏移校正、从旧版一键迁移。
+---
+
+# TOTP Codegen
+
+本地算出 6 位验证码，不联网、不依赖 App、不需要手机。
+
+```bash
+$ python scripts/totp.py code --name github
+551521   15s 后失效
+```
+
+自检 15/15 条 RFC 6238 官方向量：
+
+```bash
+$ python scripts/totp.py selftest
+SHA1    T=59           期望=94287082 实得=94287082  PASS
+...
+自检通过：15/15 条 RFC 6238 官方向量全部正确。
+```
+
+## 什么时候用
+
+- 登录要 2FA，手机不在手边 / 懒得掏
+- 让 agent 自动过 sudo 模式（GitHub 建 PAT、删仓库、改设置）
+- 一台机器管多个账号的 2FA（GitHub、npm、Cloudflare、AWS、Vercel…）
+- CI 里需要动态码（走环境变量，不落盘）
+
+**不适用于**：短信验证码、邮箱验证码、Passkey、硬件密钥（YubiKey）。
+这些不走 TOTP 算法，本 skill 算不出来。
+
+## 安装
+
+放到 skill 目录即可，纯标准库，Python 3.8+ 就能跑：
+
+```bash
+git clone <this-repo> ~/.dsh/skills/totp-codegen     # DSH
+git clone <this-repo> ~/.claude/skills/totp-codegen  # Claude Code
+```
+
+也可以当命令行工具直接用，不装 skill 也行：
+
+```bash
+python scripts/totp.py --help
+```
+
+## 用法
+
+### 首次：录入密钥
+
+密钥来自开启 2FA 时那张二维码。三种来源任选：
+
+```bash
+# 1) Base32 裸密钥（二维码下方 "setup key" 那串）
+python scripts/totp.py setup --name github --secret JBSWY3DPEHPK3PXP
+
+# 2) otpauth:// 完整链接（二维码解码后得到）
+python scripts/totp.py setup --name github \
+  --secret "otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP&issuer=GitHub"
+
+# 3) 交互式录入（不把密钥写进 shell history）
+python scripts/totp.py setup --name github
+```
+
+录入时会立刻算一次码做验证，算不出来就不保存。
+
+### 日常：取码
+
+```bash
+python scripts/totp.py code                    # default 账号
+python scripts/totp.py code --name github      # 指定账号
+python scripts/totp.py code --copy             # 同时复制到剪贴板
+python scripts/totp.py code --json             # 机器可读
+# {"code":"551521","remaining":15,"period":30,"digits":6,"name":"github"}
+```
+
+### 管多个账号
+
+```bash
+python scripts/totp.py list
+# 账号                   状态         当前验证码
+# github               OK         551521  (15s)
+# npm                  OK         884203  (22s)
+# cloudflare           OK         119477  (8s)
+```
+
+### 从旧版 PowerShell 脚本迁移
+
+本机原来有个 `C:\Users\ROG\Documents\gh2fa\gh2fa.ps1`，
+密钥在 `%APPDATA%\gh2fa\secret.dat`。一条命令迁过来：
+
+```bash
+python scripts/totp.py import-gh2fa --name github
+# 已迁移到 C:\Users\ROG\AppData\Roaming\totp\secrets\github.dat
+# 当前验证码: 551521
+```
+
+两版算出的码逐位一致（已验证）。
+
+### 常驻模式
+
+```bash
+python scripts/totp.py watch --name github
+#  551521   [15s]  已复制
+```
+
+码一变就自动复制到剪贴板，旁边挂着就行。
+
+### 时钟偏移校正
+
+TOTP 对时间敏感，本机时钟差超过 30 秒就会**持续失败**，而报错只是
+「验证码不对」，很难排查。先量一下：
+
+```bash
+python scripts/totp.py drift
+# 服务器: Sat, 05 Dec 2026 06:23:34 GMT
+# 本机偏移: +2.6 秒
+# 时钟准确，TOTP 不会因为时间失配。
+```
+
+偏移大了就补偿（不改系统时间）：
+
+```bash
+python scripts/totp.py code --drift -12
+```
+
+### CI / 环境变量
+
+不落盘的方式，密钥直接给环境变量：
+
+```bash
+export TOTP_SECRET_GITHUB=JBSWY3DPEHPK3PXP
+python scripts/totp.py code --name github
+```
+
+命名规则：`TOTP_SECRET_<NAME 大写，非字母数字换成下划线>`。
+`default` 账号也可以用 `TOTP_SECRET`。
+
+## 密钥怎么存的
+
+| 平台 | 位置 | 加密 |
+|---|---|---|
+| Windows | `%APPDATA%\totp\secrets\<name>.dat` | DPAPI（绑定当前 Windows 账户） |
+| macOS / Linux | `~/.config/totp/secrets/<name>.dat` | 文件权限 600 |
+
+Windows 用 `CryptProtectData`，**换个 Windows 账户或换台机器就解不开**。
+这是有意的 —— 密钥文件被拷走也读不出明文。
+
+**所以务必留一份离线备份。** 把 Base32 原文抄在纸上或存进密码管理器，
+别只依赖加密文件。丢了就只能用恢复码（如果有）。
+
+## 在 agent 里怎么用（这是重点）
+
+遇到要 2FA 的页面，**先跑这个，不要一上来就问用户要验证码**：
+
+```python
+# 1) 取码（注意 30 秒有效期，取完立刻用）
+out = subprocess.run(["python", "scripts/totp.py", "code",
+                      "--name", "github", "--json"],
+                     capture_output=True, text=True)
+code = json.loads(out.stdout)["code"]
+
+# 2) 填进页面
+await page.fill("#app_totp", code)
+
+# 3) 提交（GitHub 的 Verify 是真 <button>）
+await page.evaluate("""() => {
+  [...document.querySelectorAll('button')]
+    .find(b => b.textContent.trim() === 'Verify').click()
+}""")
+```
+
+**关键：取码和填码之间别做别的事。** 30 秒一换，中间插一个耗时操作就过期了。
+实测有一次取完码先去查目录，回来已经失效。
+
+### 常见页面的选择器
+
+| 站点 | 输入框 | 提交按钮 |
+|---|---|---|
+| GitHub | `#app_totp` | `<button>` 文本 `Verify` |
+| GitHub 设备码 | `#user-code-0`（9 格，第 5 格是 `-`） | `input[type=submit][name="commit"]` |
+| npm | `#otp` | `button[type=submit]` |
+| Cloudflare | `input[name="otp"]` | `button[type="submit"]` |
+
+GitHub 设备码那个 9 格输入框有坑：**不能用 JS 逐格赋值**，会把 `-` 分隔符格
+也填上导致整体错位，提交报 `reason=not_found`（看起来像验证码错了，其实是填错位置）。
+必须用真实键盘输入：
+
+```javascript
+await page.click('#user-code-0');
+await page.keyboard.type('90FD134A');   // 页面自己的 JS 会跳格
+```
+
+## 算法
+
+RFC 6238（TOTP）+ RFC 4226（HOTP），HMAC-SHA1/256/512 都支持。
+
+```
+T = floor((当前 Unix 时间 + drift) / period)
+code = HOTP(K, T) = 动态截断(HMAC-H(K, T)) mod 10^digits
+```
+
+动态截断（RFC 4226 §5.4）：取 HMAC 最后一字节的低 4 位作偏移量 `off`，
+从 `digest[off]` 起取 4 字节，最高位清零，转成整数后取模。
+
+## 已知边界
+
+- **只管 TOTP**。短信、邮箱、Passkey、硬件密钥都不行。
+- **DPAPI 绑账户**。重装系统 / 换机器 / 换 Windows 账户，密钥文件就废了。
+- **没有备份机制**。加密文件丢了就是丢了，只能靠恢复码或重新绑定 2FA。
+- **剪贴板会残留**。`--copy` 之后码还在剪贴板里，30 秒内有效，之后自然失效。
+  多人共用机器时注意。
+- **不防内存抓取**。密钥解密后在进程内存里是明文，本机有恶意进程就能读到。
+  这是所有本地 TOTP 方案的共同限制。
+
+## 与 gh2fa.ps1 的关系
+
+本机原有的 `C:\Users\ROG\Documents\gh2fa\gh2fa.ps1`（2026-12-04 做）是
+PowerShell 实现，功能正确（RFC 自检 15/15），但只支持单账号、
+不支持时钟偏移、不跨平台。
+
+本 skill 是它的重写版，加了多账号、drift、迁移。两者**可以共存**，
+密钥格式兼容（都是 DPAPI），`import-gh2fa` 一键搬过来。
+
+## License
+
+MIT

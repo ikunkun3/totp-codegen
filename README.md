@@ -1,0 +1,114 @@
+# totp-codegen
+
+本地算出 6 位 2FA 验证码，不联网、不依赖手机、零第三方依赖。
+
+```bash
+$ python scripts/totp.py code --name github
+551521   15s 后失效
+```
+
+RFC 6238 自检 **15/15** 条官方向量全对。密钥用 Windows DPAPI 加密，
+拷走文件到别的账户也解不开。
+
+## 为什么会有这个
+
+手机上的 Authenticator 挺好用，但：
+
+- 手机不在手边 / 在充电 / 懒得掏
+- 让 agent 自动过 GitHub 的 sudo 模式，它没法掏手机
+- 一台机器管十几个账号的 2FA，手机上翻来翻去很烦
+
+TOTP 就是个纯算法，本地算一遍就行。
+
+## 安装
+
+纯标准库，Python 3.8+：
+
+```bash
+git clone <this-repo> ~/.dsh/skills/totp-codegen     # DSH
+git clone <this-repo> ~/.claude/skills/totp-codegen  # Claude Code
+```
+
+也可以当命令行工具直接用：
+
+```bash
+python scripts/totp.py --help
+```
+
+## 快速上手
+
+```bash
+# 录入（密钥来自开启 2FA 时的二维码）
+python scripts/totp.py setup --name github --secret JBSWY3DPEHPK3PXP
+
+# 取码
+python scripts/totp.py code --name github
+
+# 多账号
+python scripts/totp.py list
+# 账号                   状态         当前验证码
+# github               OK         551521  (15s)
+# npm                  OK         884203  (22s)
+```
+
+## 功能
+
+| 命令 | 用途 |
+|---|---|
+| `code` | 取当前验证码，`--json` 机器可读，`--copy` 复制剪贴板 |
+| `setup` | 录入密钥，支持 Base32 裸串和 `otpauth://` 完整链接 |
+| `list` | 列出所有账号及当前码 |
+| `remove` | 删除账号 |
+| `import-gh2fa` | 从旧版 PowerShell 脚本一键迁移 |
+| `selftest` | 跑 RFC 6238 官方向量自检 |
+| `drift` | 测本机时钟偏移（TOTP 差 30 秒就会持续失败） |
+| `watch` | 常驻，码变了自动复制 |
+
+## 在 agent 里用
+
+遇到 2FA 页面，先跑这个，别一上来就问用户要码：
+
+```python
+out = subprocess.run(["python", "scripts/totp.py", "code",
+                      "--name", "github", "--json"],
+                     capture_output=True, text=True)
+code = json.loads(out.stdout)["code"]
+await page.fill("#app_totp", code)
+```
+
+**取码和填码之间别插别的操作** —— 30 秒一换，中间做个耗时的事就过期了。
+
+## 密钥怎么存
+
+| 平台 | 位置 | 加密 |
+|---|---|---|
+| Windows | `%APPDATA%\totp\secrets\<name>.dat` | DPAPI（绑当前 Windows 账户） |
+| macOS / Linux | `~/.config/totp/secrets/<name>.dat` | 权限 600 |
+
+**换个 Windows 账户或换台机器就解不开** —— 这是有意的。
+所以务必留一份离线备份（Base32 原文抄纸上或存密码管理器）。
+
+## CI 用法
+
+```bash
+export TOTP_SECRET_GITHUB=JBSWY3DPEHPK3PXP
+python scripts/totp.py code --name github
+```
+
+## 边界
+
+- 只管 TOTP。短信、邮箱、Passkey、YubiKey 都不行。
+- DPAPI 绑账户，重装系统就废，没有内置备份。
+- 密钥解密后在进程内存里是明文（所有本地 TOTP 方案都一样）。
+
+详见 [SKILL.md](SKILL.md)。
+
+## 与 gh2fa.ps1 的关系
+
+本机原有的 `gh2fa.ps1`（PowerShell 版）功能正确，但只支持单账号、
+不支持时钟偏移、不跨平台。本 skill 是重写版，密钥格式兼容，
+`import-gh2fa` 一键搬过来。
+
+## License
+
+MIT

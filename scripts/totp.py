@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""TOTP 验证码生成器 —— 纯本地离线，零第三方依赖。
+
+按 RFC 6238 实现，效果与手机上的验证器 App 完全一致。
+密钥用系统密钥环加密存放（Windows: DPAPI；其它: 文件权限 600）。
+
+用法：
+    python totp.py code                 取当前验证码
+    python totp.py code --name github   取指定账号的
+    python totp.py code --json          机器可读输出
+    python totp.py code --copy          同时复制到剪贴板
+    python totp.py setup                交互式录入密钥
+    python totp.py list                 列出已保存的账号
+    python totp.py remove --name github 删除
+    python totp.py import-gh2fa         从旧版 PowerShell 脚本迁移
+    python totp.py selftest             跑 RFC 6238 官方向量
+    python totp.py drift                测量本机时钟偏移
+    python totp.py watch                常驻，码变了就复制
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import platform
+import struct
+import sys
+import time
+import urllib.parse
+
+IS_WIN = platform.system() == "Windows"
+APP = "totp"
+
+
+# ────────────────────────────────────────────────────────── 存储位置
+def store_dir():
+    if IS_WIN:
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    d = os.path.join(base, APP, "secrets")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _secret_path(name):
+    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in name)
+    return os.path.join(store_dir(), safe + ".dat")
+
+
+# ────────────────────────────────────────────────────────── 加密
+def _dpapi(data, protect=True):
+    """Windows DPAPI 加解密。protect=False 时解密。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD),
+                    ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    def blob_of(b):
+        buf = ctypes.create_string_buffer(b, len(b))
+        return DATA_BLOB(len(b), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+
+    def bytes_of(blob):
+        return ctypes.string_at(blob.pbData, blob.cbData)
+
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    src = blob_of(data)
+    dst = DATA_BLOB()
+    if protect:
+        ok = fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst))
+    else:
+        ok = fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst))
+    if not ok:
+        raise OSError(f"DPAPI {'加密' if protect else '解密'}失败（错误码 "
+                      f"{kernel32.GetLastError()}）—— 换 Windows 账户或换机器后无法解密")
+    try:
+        return bytes_of(dst)
+    finally:
+        kernel32.LocalFree(dst.pbData)
+
+
+def save_secret(name, secret):
+    path = _secret_path(name)
+    raw = secret.encode("ascii")
+    if IS_WIN:
+        blob = _dpapi(raw, protect=True)
+        with open(path, "w", encoding="ascii") as f:
+            f.write(blob.hex())
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(raw.decode())
+    if IS_WIN:
+        try:
+            import subprocess
+            subprocess.run(["attrib", "+H", path], capture_output=True)
+        except Exception:
+            pass
+    return path
+
+
+def load_secret(name):
+    # 环境变量优先，方便 CI
+    env_key = "TOTP_SECRET_" + "".join(c if c.isalnum() else "_" for c in name).upper()
+    if os.environ.get(env_key):
+        return os.environ[env_key]
+    if name == "default" and os.environ.get("TOTP_SECRET"):
+        return os.environ["TOTP_SECRET"]
+
+    path = _secret_path(name)
+    if not os.path.exists(path):
+        return None
+    with open(path, "r", encoding="ascii") as f:
+        text = f.read().strip()
+    if IS_WIN:
+        blob = bytes.fromhex(text)
+        return _dpapi(blob, protect=False).decode("ascii")
+    return text
+
+
+def list_names():
+    d = store_dir()
+    out = []
+    for fn in os.listdir(d):
+        if fn.endswith(".dat"):
+            out.append(fn[:-4])
+    return sorted(out)
+
+
+# ────────────────────────────────────────────────────────── 算法
+def b32decode(s):
+    s = "".join(s.split()).replace("-", "").rstrip("=").upper()
+    if not s:
+        raise ValueError("密钥为空")
+    pad = (-len(s)) % 8
+    return base64.b32decode(s + "=" * pad)
+
+
+def totp(secret, digits=6, period=30, algo="SHA1", at=None):
+    key = b32decode(secret) if isinstance(secret, str) else secret
+    if at is None:
+        at = time.time()
+    counter = int(at // period)
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, getattr(hashlib, algo.lower())).digest()
+    off = digest[-1] & 0x0F
+    code = struct.unpack(">I", digest[off:off + 4])[0] & 0x7FFFFFFF
+    return str(code % (10 ** digits)).zfill(digits)
+
+
+def parse_input(raw):
+    """接受 Base32 裸密钥或 otpauth:// 完整链接，返回 (secret, digits, period, algo)。"""
+    raw = raw.strip()
+    digits, period, algo = 6, 30, "SHA1"
+    if raw.lower().startswith("otpauth://"):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(raw).query)
+        secret = (q.get("secret") or [""])[0]
+        if not secret:
+            raise ValueError("otpauth 链接里没有 secret 参数")
+        digits = int((q.get("digits") or [digits])[0])
+        period = int((q.get("period") or [period])[0])
+        algo = (q.get("algorithm") or [algo])[0].upper()
+        return secret, digits, period, algo
+    return raw, digits, period, algo
+
+
+# ────────────────────────────────────────────────────────── 剪贴板
+def copy_to_clipboard(text):
+    try:
+        if IS_WIN:
+            import subprocess
+            p = subprocess.run(["clip"], input=text.encode("utf-16le"),
+                               capture_output=True, shell=True)
+            return p.returncode == 0
+        import shutil
+        for cmd in (["pbcopy"], ["xclip", "-selection", "clipboard"], ["wl-copy"]):
+            if shutil.which(cmd[0]):
+                import subprocess
+                subprocess.run(cmd, input=text.encode(), check=True)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+# ────────────────────────────────────────────────────────── 命令
+def cmd_code(a):
+    secret = load_secret(a.name)
+    if not secret:
+        print(f"没有找到账号 {a.name!r} 的密钥。", file=sys.stderr)
+        print(f"先运行：python {sys.argv[0]} setup --name {a.name}", file=sys.stderr)
+        return 1
+
+    sec, digits, period, algo = parse_input(secret)
+    if a.digits:
+        digits = a.digits
+    if a.period:
+        period = a.period
+    if a.algorithm:
+        algo = a.algorithm
+
+    now = time.time() + a.drift
+    code = totp(sec, digits, period, algo, now)
+    remaining = int(period - (now % period))
+
+    if a.copy:
+        copy_to_clipboard(code)
+
+    if a.json:
+        print(json.dumps({"code": code, "remaining": remaining,
+                          "period": period, "digits": digits,
+                          "name": a.name}, ensure_ascii=False))
+    else:
+        note = "（已复制）" if a.copy else ""
+        print(f"{code}   {remaining}s 后失效 {note}".rstrip())
+    return 0
+
+
+def cmd_setup(a):
+    print("== TOTP 密钥录入 ==")
+    print("来源三选一：")
+    print("  1) 二维码下方 'setup key' 那串 Base32")
+    print("  2) 二维码解出来的 otpauth://totp/... 整条链接")
+    print("  3) 已在用的验证器 App 里导出的密钥")
+    print()
+    raw = a.secret or input("粘贴后回车: ")
+    if not raw.strip():
+        print("没读到内容，已取消。")
+        return 1
+    sec, digits, period, algo = parse_input(raw)
+    try:
+        test = totp(sec, digits, period, algo)
+    except Exception as e:
+        print(f"密钥无效：{e}")
+        return 1
+    if not test.isdigit():
+        print("密钥看起来不对，已取消。")
+        return 1
+    path = save_secret(a.name, raw.strip())
+    print(f"\n已保存（加密）: {path}")
+    print(f"当前验证码: {test}")
+    print(f"\n用法: python {sys.argv[0]} code --name {a.name}")
+    return 0
+
+
+def cmd_list(a):
+    names = list_names()
+    if not names:
+        print("还没有保存任何账号。")
+        return 0
+    print(f"{'账号':<20} {'状态':<10} 当前验证码")
+    print("-" * 46)
+    for n in names:
+        try:
+            sec = load_secret(n)
+            s, d, p, al = parse_input(sec)
+            code = totp(s, d, p, al)
+            left = int(p - (time.time() % p))
+            print(f"{n:<20} {'OK':<10} {code}  ({left}s)")
+        except Exception as e:
+            print(f"{n:<20} {'损坏':<10} {e}")
+    return 0
+
+
+def cmd_remove(a):
+    path = _secret_path(a.name)
+    if not os.path.exists(path):
+        print(f"没有 {a.name}")
+        return 1
+    os.remove(path)
+    print(f"已删除 {a.name}")
+    return 0
+
+
+def cmd_import_gh2fa(a):
+    """把旧版 PowerShell 脚本的 secret.dat 迁过来。
+
+    旧格式：ConvertFrom-SecureString 的输出 —— DPAPI blob 的 hex。
+    与 CryptUnprotectData 的输出格式一致，可以直接解。
+    """
+    src = os.path.join(os.environ.get("APPDATA", ""), "gh2fa", "secret.dat")
+    if not os.path.exists(src):
+        print(f"没找到旧密钥: {src}")
+        return 1
+    with open(src, "r", encoding="ascii") as f:
+        hexstr = f.read().strip()
+    try:
+        plain = _dpapi(bytes.fromhex(hexstr), protect=False).decode("utf-16le")
+    except Exception:
+        try:
+            plain = _dpapi(bytes.fromhex(hexstr), protect=False).decode("ascii")
+        except Exception as e:
+            print(f"解密失败: {e}")
+            return 1
+    plain = plain.strip()
+    path = save_secret(a.name, plain)
+    s, d, p, al = parse_input(plain)
+    print(f"已迁移到 {path}")
+    print(f"当前验证码: {totp(s, d, p, al)}")
+    return 0
+
+
+def cmd_selftest(a):
+    vectors = [
+        ("SHA1", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+         {59: "94287082", 1111111109: "07081804", 1111111111: "14050471",
+          1234567890: "89005924", 2000000000: "69279037"}),
+        ("SHA256", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+         {59: "46119246", 1111111109: "68084774", 1111111111: "67062674",
+          1234567890: "91819424", 2000000000: "90698825"}),
+        ("SHA512", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+                   "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+         {59: "90693936", 1111111109: "25091201", 1111111111: "99943326",
+          1234567890: "93441116", 2000000000: "38618901"}),
+    ]
+    passed = failed = 0
+    for algo, secret, expect in vectors:
+        for t, want in expect.items():
+            got = totp(secret, 8, 30, algo, t)
+            ok = got == want
+            passed += ok
+            failed += not ok
+            print(f"{algo:<7} T={t:<12} 期望={want} 实得={got}  {'PASS' if ok else 'FAIL'}")
+    print()
+    if failed == 0:
+        print(f"自检通过：{passed}/{passed + failed} 条 RFC 6238 官方向量全部正确。")
+        return 0
+    print(f"自检失败：{failed} 条不匹配。")
+    return 1
+
+
+def cmd_drift(a):
+    """用 HTTP Date 响应头测量本机时钟偏移。TOTP 差超过 30s 就会一直失败。"""
+    import urllib.request
+    url = a.url
+    t0 = time.time()
+    try:
+        req = urllib.request.Request(url, method="HEAD",
+                                     headers={"User-Agent": "totp-skill/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            server = r.headers.get("Date")
+    except Exception as e:
+        print(f"取不到服务器时间：{e}")
+        return 1
+    t1 = time.time()
+    if not server:
+        print("响应里没有 Date 头")
+        return 1
+    from email.utils import parsedate_to_datetime
+    srv = parsedate_to_datetime(server).timestamp()
+    local = (t0 + t1) / 2
+    delta = local - srv
+    print(f"服务器: {server}")
+    print(f"本机偏移: {delta:+.1f} 秒")
+    if abs(delta) < 5:
+        print("时钟准确，TOTP 不会因为时间失配。")
+    elif abs(delta) < 25:
+        print(f"有轻微偏移。可用 --drift {-delta:.0f} 补偿：")
+        print(f"  python {sys.argv[0]} code --drift {-delta:.0f}")
+    else:
+        print(f"偏移过大，TOTP 会持续失败。建议校准系统时间，或每次带 --drift {-delta:.0f}")
+    return 0
+
+
+def cmd_watch(a):
+    secret = load_secret(a.name)
+    if not secret:
+        print(f"没有账号 {a.name!r}", file=sys.stderr)
+        return 1
+    s, d, p, al = parse_input(secret)
+    print(f"常驻模式（{a.name}）—— Ctrl+C 退出。码变化时自动复制。")
+    last = ""
+    try:
+        while True:
+            now = time.time() + a.drift
+            code = totp(s, d, p, al, now)
+            left = int(p - (now % p))
+            if code != last:
+                ok = copy_to_clipboard(code)
+                last = code
+                print(f"\r  {code}   [{left:2}s]  {'已复制' if ok else '复制失败'}",
+                      end="", flush=True)
+            else:
+                print(f"\r  {code}   [{left:2}s]", end="", flush=True)
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        print()
+    return 0
+
+
+# ────────────────────────────────────────────────────────── CLI
+def main():
+    ap = argparse.ArgumentParser(
+        prog="totp.py", description="TOTP 验证码生成器（RFC 6238，纯本地）")
+    sub = ap.add_subparsers(dest="cmd")
+
+    def add_common(x, need_name=True):
+        if need_name:
+            x.add_argument("--name", default="default", help="账号名（默认 default）")
+
+    p = sub.add_parser("code", help="取当前验证码")
+    add_common(p)
+    p.add_argument("--json", action="store_true", help="JSON 输出")
+    p.add_argument("--copy", action="store_true", help="复制到剪贴板")
+    p.add_argument("--digits", type=int)
+    p.add_argument("--period", type=int)
+    p.add_argument("--algorithm", choices=["SHA1", "SHA256", "SHA512"])
+    p.add_argument("--drift", type=float, default=0.0, help="时钟偏移补偿（秒）")
+    p.set_defaults(func=cmd_code)
+
+    p = sub.add_parser("setup", help="录入密钥")
+    add_common(p)
+    p.add_argument("--secret", help="直接传密钥或 otpauth 链接")
+    p.set_defaults(func=cmd_setup)
+
+    p = sub.add_parser("list", help="列出所有账号")
+    p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("remove", help="删除账号")
+    add_common(p)
+    p.set_defaults(func=cmd_remove)
+
+    p = sub.add_parser("import-gh2fa", help="从旧版 PowerShell 脚本迁移")
+    add_common(p)
+    p.set_defaults(func=cmd_import_gh2fa)
+
+    p = sub.add_parser("selftest", help="RFC 6238 自检")
+    p.set_defaults(func=cmd_selftest)
+
+    p = sub.add_parser("drift", help="测量本机时钟偏移")
+    p.add_argument("--url", default="https://api.github.com",
+                   help="用来取 Date 头的地址")
+    p.set_defaults(func=cmd_drift)
+
+    p = sub.add_parser("watch", help="常驻模式")
+    add_common(p)
+    p.add_argument("--drift", type=float, default=0.0)
+    p.set_defaults(func=cmd_watch)
+
+    a = ap.parse_args()
+    if not getattr(a, "func", None):
+        ap.print_help()
+        return 0
+    return a.func(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
