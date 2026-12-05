@@ -156,6 +156,27 @@ python scripts/totp.py code --name github
 不支持时钟偏移、不跨平台。本 skill 是重写版，密钥格式兼容，
 `import-gh2fa` 一键搬过来。
 
+## 持续更新
+
+本机维护方式：改完代码，在仓库目录敲一句
+
+```bash
+publish "改了什么"
+```
+
+`publish` 是本机全局命令（`C:\Users\ROG\.dsh\bin\publish.cmd`），
+自动 `git add -A` → `git commit` → `git push`。
+
+凭据走 Windows 凭据管理器（`credential.helper=manager`），
+token 已存好，不用每次贴。
+
+> 注意：如果你发现 `git push` 报 `Invalid username or token`，
+> 检查是不是被 gh CLI 的 helper 截胡了：
+> `git config --global --get-all credential.https://github.com.helper`
+> 有输出就说明 github.com 走了 `gh auth git-credential`，
+> 而它里面存的可能是旧 token。解掉即可：
+> `git config --global --unset-all credential.https://github.com.helper`
+
 ## License
 
 MIT
