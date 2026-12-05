@@ -27,6 +27,36 @@ RFC 6238 自检 **15/15** 条官方向量全对。密钥用 Windows DPAPI 加密
 - **开过了但没存 setup key**：GitHub 不会再次显示，只能重新配置 2FA
   或从手机 App 里导出
 
+## 🔴 重装系统会丢：必须提前导出
+
+密钥用 Windows DPAPI 加密，**绑当前 Windows 账户**。
+重装系统 / 换电脑 / 换账户 → 密钥解不开，`*.dat` 变乱码。
+GitHub 也不会再给你 setup key。
+
+**装完、录完密钥的第一件事就是导出备份。**
+
+```bash
+# 一次性导出（会问一个密码，这个密码重装后要用）
+python scripts/totp.py export --out D:\backup\totp-backup.json
+
+# 重装系统后（新机器不用装任何依赖）
+python scripts/totp.py restore --in D:\backup\totp-backup.json
+```
+
+备份用 PBKDF2-SHA256(60万轮) + HMAC-SHA256 流加密 + HMAC 认证标签，
+纯标准库，**任何机器都能解**，不再是 DPAPI 的账户绑定。
+密码错 / 文件被篡改 → 明确报错，不会静默恢复错东西。
+
+### 三条命，缺一不可
+
+| # | 存什么 | 放哪 |
+|---|---|---|
+| 1 | `totp-backup.json` | U 盘 / 移动硬盘 / 另一台电脑 |
+| 2 | **备份密码** | 脑子里或纸质便签，**别和文件放一起** |
+| 3 | **GitHub 恢复码** | 打印 / 密码管理器（每个只能用一次） |
+
+> 密码和文件同放一个 U 盘 = 等于没备份。
+
 ## 为什么会有这个
 
 手机上的 Authenticator 挺好用，但：

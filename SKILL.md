@@ -50,12 +50,71 @@ https://github.com/settings/security → Two-factor authentication → Enable
 
 > 换句话说：**先绑设备，再装这个。** 反了没有意义 —— 没有密钥，工具算不出任何码。
 
+## 🔴 重装系统会丢：必须提前导出
+
+**这是本工具唯一的致命点，先看这段。**
+
+密钥用 Windows DPAPI 加密，**绑在当前 Windows 账户上**。
+重装系统 / 换电脑 / 换 Windows 账户 → 解密密钥跟着没了 →
+`%APPDATA%\totp\secrets\*.dat` 变成一堆解不开的乱码，**GitHub 也救不了你**
+（GitHub 不会再给你 setup key）。
+
+所以：**装完、录完密钥的第一件事就是导出备份。**
+
+```bash
+# ① 导出（一次性，会问你要一个密码）
+python scripts/totp.py export --out D:\backup\totp-backup.json
+
+# ② 重装系统后
+python scripts/totp.py restore --in D:\backup\totp-backup.json
+```
+
+备份文件长这样（密码不写在里面）：
+
+```json
+{
+  "format": "totp-backup/1",
+  "kdf": {"algo": "pbkdf2-sha256", "iters": 600000, "salt": "..."},
+  "nonce": "...",
+  "ciphertext": "...",
+  "tag": "..."
+}
+```
+
+- 加密：PBKDF2-SHA256 60 万轮 → HMAC-SHA256 计数器模式 → HMAC 认证标签。
+  纯标准库，**任何机器、任何系统都能解**（不再是 DPAPI）
+- 密码错或文件被改 → 直接报「密码不对，或者备份文件被改过」，不会静默恢复错东西
+- `--force` 才会覆盖已存在的账号，默认跳过
+
+### 备份放哪（三条命，缺一不可）
+
+| # | 存什么 | 放哪 | 作用 |
+|---|---|---|---|
+| 1 | `totp-backup.json` | U 盘 / 移动硬盘 / 另一台电脑 | 主力恢复 |
+| 2 | **备份密码** | 脑子里，或纸质便签 | 单独放，别和文件一起 |
+| 3 | **GitHub 恢复码**（10 个） | 打印出来 / 密码管理器 | 上面两条都丢了时的最后退路 |
+
+> 密码和文件放在同一个 U 盘 = 等于没备份。
+> 恢复码每个只能用一次，用掉一个划掉一个。
+
+### 换机检查清单
+
+```
+□ python totp.py backup-status     # 看本机有哪些账号
+□ python totp.py export ...        # 导出
+□ 密码记牢（别写在文件旁边）
+□ 恢复码另存一份
+□ 新机器上 pip 都不用装，直接 python totp.py restore --in ...
+□ restore 完跑一次 code --name github，能出码就成
+```
+
 ## 什么时候用
 
 - 登录要 2FA，手机不在手边 / 懒得掏
 - 让 agent 自动过 sudo 模式（GitHub 建 PAT、删仓库、改设置）
 - 一台机器管多个账号的 2FA（GitHub、npm、Cloudflare、AWS、Vercel…）
 - CI 里需要动态码（走环境变量，不落盘）
+- **重装系统 / 换电脑后要把 2FA 原样搬过去**（用 `export` / `restore`）
 
 
 **不适用于**：短信验证码、邮箱验证码、Passkey、硬件密钥（YubiKey）。

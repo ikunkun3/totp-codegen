@@ -89,6 +89,14 @@ def save_secret(name, secret):
     path = _secret_path(name)
     raw = secret.encode("ascii")
     if IS_WIN:
+        # 覆盖前先去掉 Hidden —— 带 Hidden 属性的文件在 Windows 上
+        # open("w") 会直接 Permission denied
+        if os.path.exists(path):
+            try:
+                import subprocess
+                subprocess.run(["attrib", "-H", path], capture_output=True)
+            except Exception:
+                pass
         blob = _dpapi(raw, protect=True)
         with open(path, "w", encoding="ascii") as f:
             f.write(blob.hex())
@@ -131,6 +139,67 @@ def list_names():
         if fn.endswith(".dat"):
             out.append(fn[:-4])
     return sorted(out)
+
+
+# ────────────────────────────────────────────────────────── 备份 / 恢复
+# DPAPI 的密钥绑在 Windows 账户上。重装系统 → 账户 SID 变 → 老 .dat 全部作废。
+# 所以必须能导出一份「带密码的、跨机器可解的」备份。
+BACKUP_FORMAT = "totp-backup/1"
+KDF_ITERS = 600_000
+
+
+def _derive_keys(password, salt, iters):
+    k_enc = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iters, 32)
+    k_mac = hmac.new(k_enc, b"totp-backup-mac", hashlib.sha256).digest()
+    return k_enc, k_mac
+
+
+def _keystream_xor(key, nonce, data):
+    """HMAC-SHA256 计数器模式 —— 纯标准库，不需要 AES 依赖。"""
+    out = bytearray(len(data))
+    for i in range(0, len(data), 32):
+        ctr = struct.pack(">Q", i // 32)
+        blk = hmac.new(key, nonce + ctr, hashlib.sha256).digest()
+        chunk = data[i:i + 32]
+        for j, b in enumerate(chunk):
+            out[i + j] = b ^ blk[j]
+    return bytes(out)
+
+
+def export_backup(accounts, password):
+    import datetime
+    payload = json.dumps({
+        "format": BACKUP_FORMAT,
+        "created": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "accounts": accounts,
+    }, ensure_ascii=False).encode("utf-8")
+    salt = os.urandom(16)
+    nonce = os.urandom(16)
+    k_enc, k_mac = _derive_keys(password, salt, KDF_ITERS)
+    ct = _keystream_xor(k_enc, nonce, payload)
+    tag = hmac.new(k_mac, nonce + ct, hashlib.sha256).digest()
+    return {
+        "format": BACKUP_FORMAT,
+        "kdf": {"algo": "pbkdf2-sha256", "iters": KDF_ITERS,
+                "salt": base64.b64encode(salt).decode()},
+        "nonce": base64.b64encode(nonce).decode(),
+        "ciphertext": base64.b64encode(ct).decode(),
+        "tag": base64.b64encode(tag).decode(),
+    }
+
+
+def import_backup(doc, password):
+    if doc.get("format") != BACKUP_FORMAT:
+        raise ValueError(f"不是本工具的备份文件（format={doc.get('format')!r}）")
+    kdf = doc["kdf"]
+    salt = base64.b64decode(kdf["salt"])
+    nonce = base64.b64decode(doc["nonce"])
+    ct = base64.b64decode(doc["ciphertext"])
+    tag = base64.b64decode(doc["tag"])
+    k_enc, k_mac = _derive_keys(password, salt, int(kdf["iters"]))
+    if not hmac.compare_digest(hmac.new(k_mac, nonce + ct, hashlib.sha256).digest(), tag):
+        raise ValueError("密码不对，或者备份文件被改过")
+    return json.loads(_keystream_xor(k_enc, nonce, ct).decode("utf-8"))
 
 
 # ────────────────────────────────────────────────────────── 算法
@@ -329,6 +398,102 @@ def cmd_import_gh2fa(a):
     return 0
 
 
+def cmd_export(a):
+    names = list_names()
+    if not names:
+        print("还没有保存任何账号，没有可导出的东西。")
+        return 1
+    accounts = {}
+    for n in names:
+        try:
+            sec = load_secret(n)
+            if sec:
+                accounts[n] = sec
+        except Exception as e:
+            print(f"跳过 {n}：{e}", file=sys.stderr)
+
+    pw = a.password
+    if not pw:
+        import getpass
+        pw = getpass.getpass("设置备份密码（重装后用同一个密码恢复）: ")
+        if len(pw) < 6:
+            print("密码太短，至少 6 位。")
+            return 1
+        pw2 = getpass.getpass("再输一次: ")
+        if pw != pw2:
+            print("两次不一致，已取消。")
+            return 1
+
+    doc = export_backup(accounts, pw)
+    out = a.out or "totp-backup.json"
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, indent=2)
+
+    print(f"已导出 {len(accounts)} 个账号 → {out}")
+    print(f"账号: {', '.join(accounts)}")
+    print()
+    print("⚠️ 这个文件 + 密码 = 你的全部 2FA。")
+    print("   密码不要和文件放在一起，文件别传网盘。")
+    print("   重装系统后: python totp.py restore --in", out)
+    return 0
+
+
+def cmd_restore(a):
+    path = a.infile
+    if not os.path.exists(path):
+        print(f"找不到备份文件: {path}")
+        return 1
+    with open(path, "r", encoding="utf-8-sig") as f:
+        try:
+            doc = json.load(f)
+        except json.JSONDecodeError as e:
+            print(f"备份文件不是合法 JSON: {e}")
+            return 1
+
+    pw = a.password
+    if not pw:
+        import getpass
+        pw = getpass.getpass("备份密码: ")
+    try:
+        payload = import_backup(doc, pw)
+    except ValueError as e:
+        print(f"恢复失败: {e}")
+        return 1
+
+    accounts = payload.get("accounts") or {}
+    print(f"备份创建于 {payload.get('created', '?')}，含 {len(accounts)} 个账号。")
+    ok = 0
+    for n, sec in accounts.items():
+        if not a.force and os.path.exists(_secret_path(n)):
+            print(f"  跳过 {n}（已存在，加 --force 覆盖）")
+            continue
+        try:
+            s, d, p, al = parse_input(sec)
+            code = totp(s, d, p, al)
+            save_secret(n, sec)
+            print(f"  {n:<20} 恢复成功   当前码 {code}")
+            ok += 1
+        except Exception as e:
+            print(f"  {n:<20} 失败: {e}")
+    print(f"\n共恢复 {ok} 个。")
+    return 0 if ok else 1
+
+
+def cmd_backup_status(a):
+    names = list_names()
+    print("本机账号：")
+    if not names:
+        print("  （无）")
+    for n in names:
+        path = _secret_path(n)
+        mt = os.path.getmtime(path)
+        print(f"  {n:<20} {time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}")
+    print()
+    print("注意：这些 .dat 用 DPAPI 加密，绑当前 Windows 账户。")
+    print("      重装系统后全部失效 —— 必须事先 export 一份。")
+    return 0
+
+
 def cmd_selftest(a):
     vectors = [
         ("SHA1", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
@@ -465,6 +630,20 @@ def main():
     add_common(p)
     p.add_argument("--drift", type=float, default=0.0)
     p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("export", help="导出可跨机器恢复的加密备份")
+    p.add_argument("--out", help="输出文件（默认 totp-backup.json）")
+    p.add_argument("--password", help="备份密码（不传则交互输入）")
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("restore", help="从备份恢复（重装系统后用）")
+    p.add_argument("--in", dest="infile", required=True, help="备份文件路径")
+    p.add_argument("--password", help="备份密码（不传则交互输入）")
+    p.add_argument("--force", action="store_true", help="覆盖已存在的账号")
+    p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser("backup-status", help="看本机密钥状态与重装风险")
+    p.set_defaults(func=cmd_backup_status)
 
     a = ap.parse_args()
     if not getattr(a, "func", None):
