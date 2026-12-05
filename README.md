@@ -10,6 +10,23 @@ $ python scripts/totp.py code --name github
 RFC 6238 自检 **15/15** 条官方向量全对。密钥用 Windows DPAPI 加密，
 拷走文件到别的账户也解不开。
 
+## ⚠️ 前提：先绑设备，再装这个
+
+**这个工具不能替你开启 2FA。** 它只能在你已经绑定过 2FA 之后，替代手机 App 算码。
+
+```
+① 在 GitHub 开启 2FA  →  显示二维码 + setup key + 恢复码
+② 把 setup key 录进本工具
+③ 以后算码不用掏手机
+```
+
+顺序不能反。没有 setup key，工具算不出任何码。
+
+- **还没开 2FA**：去 https://github.com/settings/security 开启，
+  记下二维码下方那行 **setup key**（如 `JBSWY3DPEHPK3PXP`）和 10 个恢复码
+- **开过了但没存 setup key**：GitHub 不会再次显示，只能重新配置 2FA
+  或从手机 App 里导出
+
 ## 为什么会有这个
 
 手机上的 Authenticator 挺好用，但：

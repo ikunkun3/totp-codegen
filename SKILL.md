@@ -1,6 +1,6 @@
 ---
 name: totp-codegen
-description: 本地离线生成 TOTP 验证码（2FA / 两步验证 / 动态口令），零第三方依赖，密钥用系统密钥环加密。Use when the user needs a 2FA code, TOTP code, one-time password, authenticator code, 动态口令, 验证码, 两步验证, two-factor code, OTP, or when a login flow demands a 6-digit verification code and the user has stored the secret locally. Also use when GitHub / npm / Cloudflare / AWS / Vercel login hits sudo mode or 2FA and needs the code filled automatically. 与 gh2fa.ps1 的关系：那是本机旧版 PowerShell 实现，本 skill 是跨平台 Python 重写，支持多账号、时钟偏移校正、从旧版一键迁移。
+description: 本地离线生成 TOTP 验证码（2FA / 两步验证 / 动态口令），零第三方依赖，密钥用系统密钥环加密。**前提：必须先在目标站点完成 2FA 设备绑定、拿到 setup key，本工具才能用** —— 它替代手机 App 算码，不能替你开启 2FA。Use when the user needs a 2FA code, TOTP code, one-time password, authenticator code, 动态口令, 验证码, 两步验证, two-factor code, OTP, or when a login flow demands a 6-digit verification code and the user has stored the secret locally. Also use when GitHub / npm / Cloudflare / AWS / Vercel login hits sudo mode or 2FA and needs the code filled automatically. 与 gh2fa.ps1 的关系：那是本机旧版 PowerShell 实现，本 skill 是跨平台 Python 重写，支持多账号、时钟偏移校正、从旧版一键迁移。
 ---
 
 # TOTP Codegen
@@ -21,12 +21,42 @@ SHA1    T=59           期望=94287082 实得=94287082  PASS
 自检通过：15/15 条 RFC 6238 官方向量全部正确。
 ```
 
+## ⚠️ 前提：必须先完成设备绑定，才有密钥可存
+
+**这个工具不能替你开启 2FA。** 它只能在你已经绑定过 2FA 之后，替代手机 App 算码。
+
+顺序是固定的，不能反：
+
+```
+① 在 GitHub 上开启 2FA（绑手机 App 或 Passkey）
+      ↓  这一步会显示一张二维码 + 一串 Base32 setup key
+② 把那串 setup key 录进本工具
+      ↓
+③ 以后登录时用本工具算码，不用掏手机
+```
+
+**如果你还没开 2FA**，去这里开：
+https://github.com/settings/security → Two-factor authentication → Enable
+
+开启过程中会显示：
+- 一张二维码（手机 App 扫）
+- 二维码下方有一行 **setup key**（比如 `JBSWY3DPEHPK3PXP`）← **要的是这串**
+- 10 个 **recovery codes**（务必另存，这是唯一退路）
+
+把 setup key 记下来，才能进行第 ② 步。
+
+**如果你已经开过 2FA 但没存 setup key**：GitHub 不会再次显示它。
+只能在设置页里 **重新配置** 2FA（会生成新密钥），或者从手机 App 里导出。
+
+> 换句话说：**先绑设备，再装这个。** 反了没有意义 —— 没有密钥，工具算不出任何码。
+
 ## 什么时候用
 
 - 登录要 2FA，手机不在手边 / 懒得掏
 - 让 agent 自动过 sudo 模式（GitHub 建 PAT、删仓库、改设置）
 - 一台机器管多个账号的 2FA（GitHub、npm、Cloudflare、AWS、Vercel…）
 - CI 里需要动态码（走环境变量，不落盘）
+
 
 **不适用于**：短信验证码、邮箱验证码、Passkey、硬件密钥（YubiKey）。
 这些不走 TOTP 算法，本 skill 算不出来。
@@ -48,12 +78,15 @@ python scripts/totp.py --help
 
 ## 用法
 
-### 首次：录入密钥
+### 首次：录入密钥（前提是已完成设备绑定）
+
+**先确认你已经开启过 2FA 并拿到 setup key**（见文首的前提章节）。
+没有 key 的话，下面任何一条都跑不通。
 
 密钥来自开启 2FA 时那张二维码。三种来源任选：
 
 ```bash
-# 1) Base32 裸密钥（二维码下方 "setup key" 那串）
+# 1) Base32 裸密钥（二维码下方 "setup key" 那串）—— 最常用
 python scripts/totp.py setup --name github --secret JBSWY3DPEHPK3PXP
 
 # 2) otpauth:// 完整链接（二维码解码后得到）
@@ -65,6 +98,8 @@ python scripts/totp.py setup --name github
 ```
 
 录入时会立刻算一次码做验证，算不出来就不保存。
+
+**验证是否录对了**：把算出的码填进 GitHub 的 2FA 验证框。能通过就是对的。
 
 ### 日常：取码
 

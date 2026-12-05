@@ -190,11 +190,27 @@ def copy_to_clipboard(text):
 
 
 # ────────────────────────────────────────────────────────── 命令
+NO_SECRET_HINT = """没有找到账号 {name!r} 的密钥。
+
+本工具不能替你开启 2FA —— 它只在设备已绑定后替代手机 App 算码。
+顺序是：① 先在目标站点开启 2FA → ② 抄下 setup key → ③ 录进来。
+
+  还没开 2FA？
+    GitHub: https://github.com/settings/security → Enable
+    开启时会显示二维码 + 一串 setup key + 10 个恢复码，记下 setup key。
+
+  已经开过但没存 setup key？
+    GitHub 不会再次显示。只能重新配置 2FA，或从手机 App 导出。
+
+拿到 key 后：
+  python {prog} setup --name {name} --secret <SETUP_KEY>
+"""
+
+
 def cmd_code(a):
     secret = load_secret(a.name)
     if not secret:
-        print(f"没有找到账号 {a.name!r} 的密钥。", file=sys.stderr)
-        print(f"先运行：python {sys.argv[0]} setup --name {a.name}", file=sys.stderr)
+        print(NO_SECRET_HINT.format(name=a.name, prog=sys.argv[0]), file=sys.stderr)
         return 1
 
     sec, digits, period, algo = parse_input(secret)
@@ -224,8 +240,15 @@ def cmd_code(a):
 
 def cmd_setup(a):
     print("== TOTP 密钥录入 ==")
+    print()
+    print("前提：你已经在目标站点开启过 2FA，并拿到了 setup key。")
+    print("      本工具不能替你开启 2FA —— 它只替代手机 App 算码。")
+    print()
+    print("  GitHub: https://github.com/settings/security → Enable")
+    print("          开启时会显示二维码 + 一串 setup key + 10 个恢复码")
+    print()
     print("来源三选一：")
-    print("  1) 二维码下方 'setup key' 那串 Base32")
+    print("  1) 二维码下方 'setup key' 那串 Base32  ← 最常用")
     print("  2) 二维码解出来的 otpauth://totp/... 整条链接")
     print("  3) 已在用的验证器 App 里导出的密钥")
     print()
