@@ -462,6 +462,15 @@ def cmd_restore(a):
 
     accounts = payload.get("accounts") or {}
     print(f"备份创建于 {payload.get('created', '?')}，含 {len(accounts)} 个账号。")
+    if getattr(a, "dry_run", False):
+        for n, sec in accounts.items():
+            try:
+                s, d, p, al = parse_input(sec)
+                print(f"  {n:<20} 可恢复   当前码 {totp(s, d, p, al)}")
+            except Exception as e:
+                print(f"  {n:<20} 密钥有问题: {e}")
+        print("\n--dry-run：只验密码和密钥，没写任何文件。")
+        return 0
     ok = 0
     for n, sec in accounts.items():
         if not a.force and os.path.exists(_secret_path(n)):
@@ -488,6 +497,41 @@ def cmd_backup_status(a):
         path = _secret_path(n)
         mt = os.path.getmtime(path)
         print(f"  {n:<20} {time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}")
+    print()
+
+    # 找备份：默认看 D:\backup，找不到再让用户自己指
+    cands = [a.backup] if a.backup else [
+        r"D:\backup\totp-backup.json",
+        r"D:\backup\totp\totp-backup.json",
+        os.path.join(os.path.expanduser("~"), "totp-backup.json"),
+    ]
+    found = next((p for p in cands if p and os.path.isfile(p)), None)
+
+    if found:
+        size = os.path.getsize(found)
+        mt = os.path.getmtime(found)
+        try:
+            import json as _json
+            with open(found, "r", encoding="utf-8-sig") as f:
+                doc = _json.load(f)
+            fmt = doc.get("format", "?")
+            kdf = doc.get("kdf") or {}
+            enc = "已加密" if doc.get("ciphertext") else "明文"
+            print(f"备份：{found}")
+            print(f"      {size} 字节 / {enc} / {fmt}")
+            if kdf:
+                print(f"      KDF {kdf.get('algo','?')} × {kdf.get('iters','?')} 轮")
+            print(f"      时间 {time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}")
+            print(f"      内容整块加密，看不出里面有几个账号 —— 要确认就跑一次 restore --dry-run")
+        except Exception as e:
+            print(f"备份：{found}（{size} 字节，读不出内容：{e}）")
+        print()
+        print("⚠️ 备份在同一个盘上不算保险 —— 盘坏了就一起没了。复制到 U 盘或网盘。")
+    else:
+        print("备份：没找到")
+        print("      先跑一次：totp export --out D:\\backup\\totp\\totp-backup.json")
+        print("      重装系统后 .dat 全部失效，没有备份就登不上。")
+
     print()
     print("注意：这些 .dat 用 DPAPI 加密，绑当前 Windows 账户。")
     print("      重装系统后全部失效 —— 必须事先 export 一份。")
@@ -640,9 +684,12 @@ def main():
     p.add_argument("--in", dest="infile", required=True, help="备份文件路径")
     p.add_argument("--password", help="备份密码（不传则交互输入）")
     p.add_argument("--force", action="store_true", help="覆盖已存在的账号")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="只验证密码和密钥，不写文件")
     p.set_defaults(func=cmd_restore)
 
     p = sub.add_parser("backup-status", help="看本机密钥状态与重装风险")
+    p.add_argument("--backup", help="指定备份文件路径（默认找 D:\\backup\\totp\\totp-backup.json）")
     p.set_defaults(func=cmd_backup_status)
 
     a = ap.parse_args()

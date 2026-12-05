@@ -100,13 +100,42 @@ python scripts/totp.py restore --in D:\backup\totp-backup.json
 ### 换机检查清单
 
 ```
-□ python totp.py backup-status     # 看本机有哪些账号
-□ python totp.py export ...        # 导出
+□ totp backup-status               # 看本机账号 + 备份在不在
+□ totp export --out D:\backup\totp-backup.json   # 导出
 □ 密码记牢（别写在文件旁边）
 □ 恢复码另存一份
 □ 新机器上 pip 都不用装，直接 python totp.py restore --in ...
 □ restore 完跑一次 code --name github，能出码就成
 ```
+
+## 全局命令 `totp`（本机已装）
+
+命令行任何目录直接敲，不用写路径：
+
+```bash
+totp                # 直接出 github 的 6 位数
+totp --json         # {"code":"141409","remaining":17,...}
+totp list           # 所有账号 + 当前码
+totp backup-status  # 本机账号 + 备份状态
+totp export --out D:\backup\totp-backup.json
+```
+
+**实现**：`C:\Users\ROG\.dsh\bin\totp.cmd`（已在用户 PATH 里），
+它指向 `C:\Users\ROG\.dsh\totp\scripts\totp.py`。
+
+⚠️ `C:\Users\ROG\.dsh\totp` 是 **junction**（目录联接），不是副本：
+```
+C:\Users\ROG\.dsh\totp  →  D:\ai\工作区\dsh\工作\totp-codegen
+```
+建它的原因：`.cmd` 里写中文路径时，cmd 用 GBK 读文件、用 ANSI 解析路径，
+中文目录名会变乱码导致找不到脚本。走纯 ASCII 的 junction 路径绕开这个坑。
+
+重装系统后 junction 会没，重建：
+
+```bat
+mklink /J "%USERPROFILE%\.dsh\totp" "D:\ai\work\dsh\work\totp-codegen"
+```
+（或者干脆把仓库 clone 到 `%USERPROFILE%\.dsh\totp`，连 junction 都不用）
 
 ## 什么时候用
 
