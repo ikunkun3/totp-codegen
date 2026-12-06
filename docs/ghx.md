@@ -132,3 +132,12 @@ cp scripts/ghx.py ~/.dsh/bin/ghx.py
 **agent 遇到授权问题时，先用这两个，不要弹框问用户。**
 详细的决策树见 [SKILL.md](../SKILL.md)，完整的通路表见
 [github-auth.md](github-auth.md)。
+
+## 连不上 github.com 时
+
+`ghx` 走的是 `api.github.com`，和 `git push` 用的 `github.com` 是两个域名。
+所以会出现「ghx 一切正常、push 却连不上」这种看起来矛盾的情况 ——
+那是 DNS 问题，不是认证问题。
+
+判别和修复见 [github-auth.md §8](github-auth.md)，工具是
+[`scripts/ghpin.py`](../scripts/ghpin.py)（本地 CONNECT 代理，把 github.com 钉到可用 IP）。

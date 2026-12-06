@@ -228,6 +228,25 @@ token 已存好，不用每次贴。
 > 而它里面存的可能是旧 token。解掉即可：
 > `git config --global --unset-all credential.https://github.com.helper`
 
+### 如果报的是 `Could not connect` / `Recv failure`
+
+那不是认证问题，是这台机器的 DNS 偶尔把 `github.com` 指到连不通的 IP
+（`api.github.com` 却照常好用）。判别方法：`ghx api user` 能返回就说明 token 是好的。
+
+`publish` 已经内置降级：撞到这类网络错误会自动起一个本地 CONNECT 代理，
+把 `github.com` 钉到能连的 IP 上再重试一次，全程无感。
+
+手动用法：
+
+```bash
+python C:\Users\ROG\.dsh\bin\ghpin.py --probe       # 看哪个 IP 通
+python C:\Users\ROG\.dsh\bin\ghpin.py --port 8899   # 起代理
+git -c http.proxy=http://127.0.0.1:8899 push
+```
+
+TLS 仍以 `github.com` 作 SNI，证书校验自然通过，不需要改 hosts（也没权限改）。
+详见 [docs/github-auth.md §8](docs/github-auth.md)。
+
 ## License
 
 MIT

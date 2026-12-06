@@ -90,6 +90,8 @@ ssh -T -p 443 git@ssh.github.com   # 公钥未注册
   │
   ├─ 1. 只是 git push/pull？
   │     → 直接 git push。凭据管理器里有 token，什么都不用做。
+  │       报 Could not connect / Recv failure / Connection was reset？
+  │       → 不是认证问题，是 github.com 被 DNS 指到死 IP，见下面 §网络故障
   │
   ├─ 2. 要用 gh CLI（建仓库、发 release、调 API）？
   │     → 用 ghx，不要直接用 gh
@@ -115,6 +117,35 @@ ssh -T -p 443 git@ssh.github.com   # 公钥未注册
         （比如 token 真的过期了，需要用户去重新生成）
         token 过期其实也能自己修 —— 见 docs/github-auth.md 的「重建流程」
 ```
+
+### 网络故障：`github.com` 连不上 ≠ 认证失败
+
+这两个错长得很像，**判别只看一行**：`ghx api user` 通不通。
+
+```
+fatal: unable to access '...': Failed to connect to github.com:443 after 21031 ms
+fatal: unable to access '...': Recv failure: Connection was reset
+```
+
+| `ghx api user` | `git push` | 结论 |
+|---|---|---|
+| ✅ 正常 | ❌ 连不上 | DNS 把 github.com 指到死 IP，**token 是好的** |
+| ❌ 401 | — | 才是认证问题，回到上面的决策树 |
+
+2026-12-06 实测：`github.com` 解析到 `20.247.166.64`（不通），
+`20.205.243.166` 等一批 IP 都通且证书 `CN=github.com` 正确。
+hosts 要管理员改不了，所以走本地 CONNECT 代理钉 IP：
+
+```bash
+python C:\Users\ROG\.dsh\bin\ghpin.py --probe       # 探测可用 IP
+python C:\Users\ROG\.dsh\bin\ghpin.py --port 8899   # 起代理
+git -c http.proxy=http://127.0.0.1:8899 push
+```
+
+**`publish` 已经内置这个降级**：裸 push 撞到上面那些错误会自动起代理重试，
+不用人管。只有代理也连不上才失败退出（提交留在本地，网络好了重跑就行）。
+
+详见 [`docs/github-auth.md`](docs/github-auth.md) §8。
 
 ## ⚠️ 前提：必须先完成设备绑定，才有密钥可存
 

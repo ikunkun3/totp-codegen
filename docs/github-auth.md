@@ -311,11 +311,51 @@ page.fill("#app_totp", d["code"])
 
 **第 5 步是关键**：token 只显示一次，刷新页面就没了。抓不到只能重来。
 
+## §8 `github.com` 连不上 —— DNS 指到死 IP
+
+这是本机**独立于认证**的一类故障，症状和认证失败长得很像，容易误判：
+
+```
+fatal: unable to access 'https://github.com/.../': Failed to connect to github.com:443
+fatal: unable to access 'https://github.com/.../': Recv failure: Connection was reset
+```
+
+**判别方法**：同时看 `api.github.com`。
+
+| `api.github.com` | `github.com` | 结论 |
+|---|---|---|
+| 正常（`ghx api user` 有返回） | 连不上 | 就是这一节，DNS/IP 问题，token 是好的 |
+| 也 401 | — | 才是认证问题，回到 §1~§3 |
+
+2026-12-06 实测：`github.com` 被解析到 `20.247.166.64`，该 IP TCP 443 不通；
+而 `20.205.243.166`、`140.82.112.3`、`140.82.113.3` 都通，且证书
+`CN=github.com` / `SAN=github.com,www.github.com` 正确。
+
+**hosts 改不了**（要管理员），所以用本地 CONNECT 代理钉 IP：
+
+```bash
+python C:\Users\ROG\.dsh\bin\ghpin.py --probe        # 探测哪个 IP 能连
+python C:\Users\ROG\.dsh\bin\ghpin.py --port 8899    # 起代理（后台）
+
+git -c http.proxy=http://127.0.0.1:8899 push
+```
+
+代理收到 `CONNECT github.com:443` 时不查 DNS，直接连钉死的 IP，
+TLS 仍以 `github.com` 作 SNI —— 证书校验自然通过，git 完全无感。
+
+**`publish` 已经内置这个降级**：裸 `git push` 遇到上述网络错误会自动
+起代理重试一次，不需要手动指定。只有代理也连不上时才报错退出。
+
+> 判据：错误信息里出现 `Could not connect to server` /
+> `Recv failure` / `Connection was reset` / `Failed to connect`
+> 之一 → 走代理重试；出现 `Invalid username or token` / `401` → 认证问题。
+
 ## 失效矩阵（排查时对照）
 
 | 症状 | 最可能的原因 | 去哪看 |
 |---|---|---|
 | `git push` 报 `Invalid username or token` | git credential helper 被 gh 截胡 | §1 |
+| `git push` 报 `Could not connect / Recv failure`，但 `ghx` 正常 | github.com 被解析到死 IP | §8 |
 | `gh` 任何命令 401，但 `ghx` 正常 | gh keyring 里是死 token | §3 |
 | `gh auth login` 超时报 `wsarecv` | 等指纹超了 10 分钟，**不是网络问题** | §3 |
 | `ssh -T git@github.com` 报 host key 变了 | 22 端口被中间设备拦截 | §4 |
@@ -340,6 +380,8 @@ GitHub 的 sudo 页面上，如果有 `Use your authenticator app` 的链接，
 | token 文件 | `C:\Users\ROG\.dsh\gh-token.txt` |
 | ghx 脚本 | `C:\Users\ROG\.dsh\bin\ghx.py` + `ghx.cmd` |
 | totp 脚本 | `C:\Users\ROG\.dsh\bin\totp.py` + `totp.cmd` |
+| ghpin 代理 | `C:\Users\ROG\.dsh\bin\ghpin.py`（§8 用） |
+| publish 脚本 | `C:\Users\ROG\.dsh\bin\publish.py` + `publish.cmd` |
 | TOTP 密钥 | `%APPDATA%\totp\secrets\github.dat`（DPAPI 加密） |
 | SSH 密钥 | `C:\Users\ROG\.ssh\id_ed25519`（**未注册到 GitHub**） |
 | 恢复码 | `C:\Users\ROG\Documents\gh2fa\recovery-codes.txt` |
