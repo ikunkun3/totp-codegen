@@ -1,16 +1,38 @@
 # totp-codegen
 
-本地算出 6 位 2FA 验证码，不联网、不依赖手机、零第三方依赖。
+**GitHub 认证总入口** —— 本机所有 GitHub 授权问题的手册，外加本地离线 TOTP 算码器。
 
 ```bash
-$ python scripts/totp.py code --name github
-551521   15s 后失效
+git push              # ✅ 直接跑，凭据管理器里有 token
+ghx api user          # ✅ 把 gh 换成 ghx，绕开失效的 keyring
+totp --json           # ✅ 网页要 sudo / 2FA 时取码
 ```
 
+TOTP 部分：本地算出 6 位验证码，不联网、不依赖手机、零第三方依赖。
 RFC 6238 自检 **15/15** 条官方向量全对。密钥用 Windows DPAPI 加密，
 拷走文件到别的账户也解不开。
 
-## ⚠️ 前提：先绑设备，再装这个
+## 🚨 认证问题先看这张表
+
+本机 **5 条通路**，坏的和好的混着，最容易误判的两个：
+
+| 看起来坏 | 实际 | 怎么做 |
+|---|---|---|
+| `gh auth status` 报 `token in keyring is invalid` | git 凭据管理器里**有好的** | 用 `ghx` |
+| `git push` 报 `Invalid username or token` | gh 的 helper 截胡了 | `git config --global --unset-all credential.https://github.com.helper` |
+
+**别碰的三条死路**：
+
+```bash
+gh auth login                        # 等指纹 10 分钟必超时，报错还伪装成网络问题
+gh auth login --with-token           # 当前 token 缺 read:org，报 scope 错误
+ssh -T git@github.com                # 22 端口 host key 被劫持；443 端口公钥未注册
+```
+
+完整通路表、token scope 边界、失效矩阵、token 重建流程：
+**[docs/github-auth.md](docs/github-auth.md)**
+
+## ⚠️ TOTP 前提：先绑设备，再装这个
 
 **这个工具不能替你开启 2FA。** 它只能在你已经绑定过 2FA 之后，替代手机 App 算码。
 
@@ -111,7 +133,7 @@ python scripts/totp.py list
 | `drift` | 测本机时钟偏移（TOTP 差 30 秒就会持续失败） |
 | `watch` | 常驻，码变了自动复制 |
 
-## 在 agent 里用
+## 在 agent 里怎么用 TOTP
 
 遇到 2FA 页面，先跑这个，别一上来就问用户要码：
 
@@ -119,8 +141,11 @@ python scripts/totp.py list
 out = subprocess.run(["python", "scripts/totp.py", "code",
                       "--name", "github", "--json"],
                      capture_output=True, text=True)
-code = json.loads(out.stdout)["code"]
-await page.fill("#app_totp", code)
+d = json.loads(out.stdout)
+if d["remaining"] < 5:          # 快过期了就先等下一轮
+    time.sleep(d["remaining"] + 1)
+    d = json.loads(subprocess.run([...]).stdout)
+await page.fill("#app_totp", d["code"])
 ```
 
 **取码和填码之间别插别的操作** —— 30 秒一换，中间做个耗时的事就过期了。
@@ -145,10 +170,12 @@ python scripts/totp.py code --name github
 ## 边界
 
 - 只管 TOTP。短信、邮箱、Passkey、YubiKey 都不行。
-- DPAPI 绑账户，重装系统就废，没有内置备份。
+- DPAPI 绑账户，重装系统就废 —— 用 `export` / `restore` 备份。
 - 密钥解密后在进程内存里是明文（所有本地 TOTP 方案都一样）。
+- **Passkey 会绕过 TOTP**：某些 sudo 验证弹 **Windows 安全中心**系统窗口，
+  浏览器工具够不到，只能人工点。页面上有 `Use your authenticator app` 就切回 TOTP。
 
-详见 [SKILL.md](SKILL.md)。
+详见 [SKILL.md](SKILL.md) · 认证全景 [docs/github-auth.md](docs/github-auth.md)。
 
 ## 与 gh2fa.ps1 的关系
 
@@ -156,7 +183,7 @@ python scripts/totp.py code --name github
 不支持时钟偏移、不跨平台。本 skill 是重写版，密钥格式兼容，
 `import-gh2fa` 一键搬过来。
 
-## 在 agent 里怎么用
+## 在 agent 里怎么用 git / gh
 
 **遇到 GitHub 授权，先别问用户。** 本机已有可用 token，按这个顺序：
 
@@ -176,7 +203,9 @@ ghx release create v1.0.0 --title "v1.0.0" --notes-file notes.md
 ```
 
 参数和 `gh` 完全一样，只是命令名换成 `ghx`。
-详见 [docs/ghx.md](docs/ghx.md)。
+**本机 gh keyring 里的 token 已实测失效（401），所有 `gh` 命令都必须换 `ghx`。**
+
+详见 [docs/ghx.md](docs/ghx.md) · 认证全景 [docs/github-auth.md](docs/github-auth.md)
 
 ## 持续更新
 

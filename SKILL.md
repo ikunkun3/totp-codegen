@@ -1,24 +1,119 @@
 ---
 name: totp-codegen
-description: 本地离线生成 TOTP 验证码（2FA / 两步验证 / 动态口令），零第三方依赖，密钥用系统密钥环加密。**前提：必须先在目标站点完成 2FA 设备绑定、拿到 setup key，本工具才能用** —— 它替代手机 App 算码，不能替你开启 2FA。Use when the user needs a 2FA code, TOTP code, one-time password, authenticator code, 动态口令, 验证码, 两步验证, two-factor code, OTP, or when a login flow demands a 6-digit verification code and the user has stored the secret locally. Also use when GitHub / npm / Cloudflare / AWS / Vercel login hits sudo mode or 2FA and needs the code filled automatically. 与 gh2fa.ps1 的关系：那是本机旧版 PowerShell 实现，本 skill 是跨平台 Python 重写，支持多账号、时钟偏移校正、从旧版一键迁移。
+description: GitHub 认证总入口 —— 本机所有 GitHub 授权问题的处理手册（HTTPS token、ghx、SSH、浏览器登录态、TOTP 2FA），外加本地离线 TOTP 算码器。**遇到任何 GitHub 认证问题先读这里，不要弹框问用户。** 认证全景见 docs/github-auth.md：`git push` 走凭据管理器、`gh` 命令一律换 `ghx`、网页 sudo 用 `totp --json`。TOTP 前提：必须先在目标站点完成设备绑定、拿到 setup key，本工具才能用（它替代手机 App 算码，不能替你开启 2FA）。Use when the user hits 401 / Invalid username or token / gh auth failed / sudo mode / 2FA prompt, needs a 2FA code, TOTP code, one-time password, authenticator code, 动态口令, 验证码, 两步验证, two-factor code, OTP, or when a login or GitHub API flow demands credentials. Also when GitHub / npm / Cloudflare / AWS / Vercel login hits sudo mode and needs the code filled automatically. 与 gh2fa.ps1 的关系：那是本机旧版 PowerShell 实现，本 skill 是跨平台 Python 重写，支持多账号、时钟偏移校正、从旧版一键迁移。
 ---
 
-# TOTP Codegen
+# TOTP Codegen · GitHub 认证总入口
 
-本地算出 6 位验证码，不联网、不依赖 App、不需要手机。
+这个 skill 管两件事，**先看第一件**：
+
+| 你要做的 | 去哪 |
+|---|---|
+| **GitHub 认证出问题了**（401 / push 失败 / gh 报错 / 要过 sudo） | [docs/github-auth.md](docs/github-auth.md) ← 先读这个 |
+| 要算 6 位验证码 | 本文下半部分 |
+
+## 🚨 认证问题：先查表，别问用户
+
+本机有 **5 条独立通路**，坏的和好的混在一起。最容易被误判的是这两个：
+
+| 看起来坏 | 实际 |
+|---|---|
+| `gh auth status` 报 `token in keyring is invalid` | git 凭据管理器里**有好的**，用 `ghx` 就行 |
+| `git push` 报 `Invalid username or token` | gh 的 helper 截胡了，`git config --unset` 一下 |
+
+### 三条命令覆盖 90% 的场景
 
 ```bash
-$ python scripts/totp.py code --name github
-551521   15s 后失效
+git push              # ✅ 直接跑，凭据管理器里有 token
+ghx <任何 gh 命令>     # ✅ 把 gh 换成 ghx，绕开失效的 keyring
+totp --json           # ✅ 网页要 sudo / 2FA 时取码
 ```
 
-自检 15/15 条 RFC 6238 官方向量：
+**不确定哪个坏了？一条命令查全部：**
 
 ```bash
-$ python scripts/totp.py selftest
-SHA1    T=59           期望=94287082 实得=94287082  PASS
-...
-自检通过：15/15 条 RFC 6238 官方向量全部正确。
+ghx doctor        # 或 totp auth
+```
+
+输出长这样（本机实测）：
+
+```
+=== GitHub 认证诊断 ===
+  ✗ 环境变量           没有
+  ✓ token 文件       40 字符  →  ikunkun3
+      scope: repo, workflow
+      到期:  2027-01-04 06:18:59 UTC
+  ~ git 凭据管理器      与前一个相同（40 字符）
+  ✗ gh keyring     40 字符  →  HTTP 401 Bad credentials
+
+  1 个可用 token。ghx 会按顺序自动选第一个。
+
+=== git 通路 ===
+  git: git version 2.56.0.windows.3
+=== push 通路实测 ===
+  ✓ 匿名 git 读通路正常
+=== TOTP ===
+  ✓ 可用
+```
+
+`✓` 可用、`✗` 坏了、`~` 与上一行是同一个 token。
+**看到任何一个 ✓ 就不用去修 ✗ 了** —— 能干活就行。
+
+**不要做的事**（全是死路，别再花时间）：
+
+```bash
+gh auth login                 # 等指纹 10 分钟必超时，报错还伪装成网络问题
+gh auth login --with-token    # 当前 token 缺 read:org，报 scope 错误
+ssh -T git@github.com         # 22 端口 host key 被劫持
+ssh -T -p 443 git@ssh.github.com   # 公钥未注册
+```
+
+完整的失效矩阵、token scope 边界、Passkey 的处理、token 过期后的重建流程，
+全在 **[docs/github-auth.md](docs/github-auth.md)**。
+
+## 🔑 agent 遇到 GitHub 授权，怎么办（别问用户）
+
+**这是最容易被写错的一步。** agent 一看到 `gh auth status` 报错
+`token in keyring is invalid`、或者 push 报 `Invalid username or token`，
+就停下来弹个框问用户「要 PAT 还是开浏览器登录」—— **这是多余的**。
+
+本机已经有可用的 token，直接取，不要问。
+
+### 授权决策树（按顺序试，第一个成功的就用）
+
+```
+需要 GitHub 授权
+  │
+  ├─ 0. 不知道哪条坏了？
+  │     → ghx doctor（或 totp auth）
+  │       一次列出 4 个 token 来源 + git + SSH + TOTP 的实测状态
+  │
+  ├─ 1. 只是 git push/pull？
+  │     → 直接 git push。凭据管理器里有 token，什么都不用做。
+  │
+  ├─ 2. 要用 gh CLI（建仓库、发 release、调 API）？
+  │     → 用 ghx，不要直接用 gh
+  │       ghx api user --jq .login
+  │       ghx release create v1.0.0 --title "..." --notes-file notes.md
+  │     ghx 会自动从凭据管理器取 token 塞进 GH_TOKEN，
+  │     绕开 gh keyring 失效的问题。
+  │
+  ├─ 3. 要在网页上过 sudo 模式（建 PAT、删仓库、改设置）？
+  │     → 先取码，再填，中间别插别的操作
+  │       totp --json          → {"code":"372387","remaining":10,...}
+  │       page.fill("#app_totp", code)
+  │       点文本为 Verify 的按钮
+  │
+  ├─ 4. 要 clone 私有仓库 / 走 SSH？
+  │     → 用 HTTPS，加 ghx 拿的 token：
+  │       git clone https://<user>:<token>@github.com/owner/repo.git
+  │       或者直接用 ghx：ghx repo clone owner/repo
+  │     ⚠ 本机 SSH 两条路都死（22 端口 host key 被劫持、443 公钥未注册），
+  │       不要试图修，HTTPS 够用。
+  │
+  └─ 5. 以上都不行才问用户
+        （比如 token 真的过期了，需要用户去重新生成）
+        token 过期其实也能自己修 —— 见 docs/github-auth.md 的「重建流程」
 ```
 
 ## ⚠️ 前提：必须先完成设备绑定，才有密钥可存
@@ -149,40 +244,7 @@ mklink /J "%USERPROFILE%\.dsh\totp" "D:\ai\work\dsh\work\totp-codegen"
 **不适用于**：短信验证码、邮箱验证码、Passkey、硬件密钥（YubiKey）。
 这些不走 TOTP 算法，本 skill 算不出来。
 
-## 🔑 agent 遇到 GitHub 授权，怎么办（别问用户）
-
-**这是最容易被写错的一步。** agent 一看到 `gh auth status` 报错
-`token in keyring is invalid`、或者 push 报 `Invalid username or token`，
-就停下来弹个框问用户「要 PAT 还是开浏览器登录」—— **这是多余的**。
-
-本机已经有可用的 token，直接取，不要问。
-
-### 授权决策树（按顺序试，第一个成功的就用）
-
-```
-需要 GitHub 授权
-  │
-  ├─ 1. 只是 git push/pull？
-  │     → 直接 git push。凭据管理器里有 token，什么都不用做。
-  │
-  ├─ 2. 要用 gh CLI（建仓库、发 release、调 API）？
-  │     → 用 ghx，不要直接用 gh
-  │       ghx api user --jq .login
-  │       ghx release create v1.0.0 --title "..." --notes-file notes.md
-  │     ghx 会自动从凭据管理器取 token 塞进 GH_TOKEN，
-  │     绕开 gh keyring 失效的问题。
-  │
-  ├─ 3. 要在网页上过 sudo 模式（建 PAT、删仓库、改设置）？
-  │     → 先取码，再填，中间别插别的操作
-  │       totp --json          → {"code":"372387","remaining":10,...}
-  │       page.fill("#app_totp", code)
-  │       点文本为 Verify 的按钮
-  │
-  └─ 4. 以上都不行才问用户
-        （比如 token 真的过期了，需要用户去重新生成）
-```
-
-### ghx 是什么
+## ghx 是什么
 
 `gh` 的包装器，解决「keyring token 失效但别处有好 token」这个高频问题。
 
@@ -205,6 +267,7 @@ ghx pr list -R owner/repo
 想看它用的哪个：`set GHX_VERBOSE=1` 再跑。
 
 脚本位置：`scripts/ghx.py`（纯标准库，无依赖）。
+详细说明见 [docs/ghx.md](docs/ghx.md)。
 
 ### 为什么不要问用户
 
@@ -225,6 +288,7 @@ ghx pr list -R owner/repo
 6. `echo ghp_xxx > %USERPROFILE%\.dsh\gh-token.txt`
 
 然后 `ghx` 和 `git push` 都自动用新的。
+完整流程（含抓取 token 的代码）见 [docs/github-auth.md](docs/github-auth.md)。
 
 ## 安装
 
@@ -414,6 +478,12 @@ code = HOTP(K, T) = 动态截断(HMAC-H(K, T)) mod 10^digits
   多人共用机器时注意。
 - **不防内存抓取**。密钥解密后在进程内存里是明文，本机有恶意进程就能读到。
   这是所有本地 TOTP 方案的共同限制。
+- **Passkey 顶不了**。如果账户开了 Passkey，某些 sudo 验证会弹
+  **Windows 安全中心**的系统窗口，`ego_*` / CDP 都够不到 —— 这是操作系统的 UI，
+  不是网页 DOM。**只有这种情况才需要叫用户。**
+  但先看页面上有没有 `Use your authenticator app` 链接，有就能切回 TOTP。
+- **SSH 修不了**。本机 22 端口 host key 被中间设备改了，443 端口公钥未注册。
+  不要试图改 `known_hosts` 绕过 —— 那只是掩盖问题。HTTPS 够用。
 
 ## 与 gh2fa.ps1 的关系
 

@@ -26,6 +26,7 @@ import json
 import os
 import platform
 import struct
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -626,6 +627,23 @@ def cmd_watch(a):
     return 0
 
 
+def cmd_auth(a):
+    """GitHub 认证诊断，实际逻辑在 ghx.py，这里只做转发。
+
+    为什么放在 totp 里：agent 遇到 ``401`` / ``push 失败`` 时，
+    第一反应是找「认证」相关的入口。让人记住 ``totp auth``
+    比让他记住 ``ghx doctor`` 容易。
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    ghx = os.path.join(here, "ghx.py")
+    if not os.path.isfile(ghx):
+        print(f"找不到 {ghx}")
+        print("本机版本在 %USERPROFILE%\\.dsh\\bin\\ghx.py")
+        return 1
+    args = a.rest or ["doctor"]
+    return subprocess.call([sys.executable, ghx] + args)
+
+
 # ────────────────────────────────────────────────────────── CLI
 def main():
     ap = argparse.ArgumentParser(
@@ -691,6 +709,10 @@ def main():
     p = sub.add_parser("backup-status", help="看本机密钥状态与重装风险")
     p.add_argument("--backup", help="指定备份文件路径（默认找 D:\\backup\\totp\\totp-backup.json）")
     p.set_defaults(func=cmd_backup_status)
+
+    p = sub.add_parser("auth", help="GitHub 认证诊断（转发给 ghx doctor）")
+    p.add_argument("rest", nargs="*", help="传给 ghx 的参数，如 doctor / whoami")
+    p.set_defaults(func=cmd_auth)
 
     a = ap.parse_args()
     if not getattr(a, "func", None):

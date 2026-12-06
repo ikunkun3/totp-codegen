@@ -1,8 +1,6 @@
-# ghx —— 带 token 的 gh
+# ghx —— 带 token 的 gh + 认证诊断
 
-`gh` CLI 的 keyring token 经常会失效（重装系统、token 过期、换账户），
-但 git 凭据管理器里往往还躺着一份能用的。`ghx` 按顺序找到可用的 token，
-塞进 `GH_TOKEN` 再调用 `gh`，绕开 keyring 失效问题。
+`gh` 的包装器，外加一条 `doctor` 命令看本机全部认证通路。
 
 ## 为什么需要
 
@@ -22,18 +20,70 @@ $ ghx api user --jq .login
 ikunkun3
 ```
 
-因为凭据管理器里是好的，只是 `gh` 不去看那里。
+因为 git 凭据管理器里存着有效的 token，只是 `gh` 不去那里找。
 
-## 用法
+## 命令
 
 ```bash
 ghx api user --jq .login
 ghx repo create my-repo --public
 ghx release create v1.0.0 --title "v1.0.0" --notes-file notes.md
 ghx pr list -R owner/repo
+ghx repo clone owner/repo          # 也支持拷私有仓库
 ```
 
 除了命令名从 `gh` 换成 `ghx`，**参数完全一样**。
+
+### 两个诊断命令
+
+```bash
+ghx doctor        # 全部通路：4 个 token 来源 + git + SSH + TOTP
+ghx whoami        # 只看当前选中的 token：谁、什么 scope、什么时候过期
+```
+
+`doctor` 输出：
+
+```
+=== GitHub 认证诊断 ===
+
+  ✗ 环境变量           没有
+  ✓ token 文件       40 字符  →  ikunkun3
+      scope: repo, workflow
+      到期:  2027-01-04 06:18:59 UTC
+  ~ git 凭据管理器      与前一个相同（40 字符）
+  ✗ gh keyring     40 字符  →  HTTP 401 { "message": "Bad credentials", ...
+
+  1 个可用 token。ghx 会按顺序自动选第一个。
+
+=== git 通路 ===
+  git: git version 2.56.0.windows.3
+=== push 通路实测 ===
+  ✓ 匿名 git 读通路正常
+=== SSH 通路 ===
+  有公钥: C:\Users\ROG\.ssh\id_ed25519.pub
+=== TOTP ===
+  ✓ 可用
+    github               OK         727679  (0s)
+```
+
+标记含义：
+
+| 记号 | 意思 |
+|---|---|
+| `✓` | 能用 |
+| `✗` | 坏了 |
+| `~` | 与上一行是同一个 token（去重，不算独立来源） |
+
+**看到任何一个 ✓ 就能干活，不用去修 `✗` 的那些。** 坏的通路只在你需要它的特定能力时才要管。
+
+`whoami` 输出：
+
+```
+来源: 文件 C:\Users\ROG\.dsh\gh-token.txt
+用户: ikunkun3
+scope: repo, workflow
+到期: 2027-01-04 06:18:59 UTC
+```
 
 ## token 查找顺序
 
@@ -60,6 +110,7 @@ cp scripts/ghx.py ~/.dsh/bin/ghx.py
 # Windows 加个 .cmd 包装
 # %USERPROFILE%\.dsh\bin\ghx.cmd:
 #   @echo off
+#   set PYTHONIOENCODING=utf-8
 #   python "%~dp0ghx.py" %*
 ```
 
@@ -73,6 +124,11 @@ cp scripts/ghx.py ~/.dsh/bin/ghx.py
 |---|---|
 | 网页要过 sudo 模式 / 2FA | `totp` 取六位数 |
 | 命令行要 GitHub 权限 | `ghx` 取 token |
+| 不知道哪条坏了 | `ghx doctor` / `totp auth` |
+
+`totp auth` 是 `ghx doctor` 的别名 —— 遇到认证问题的人第一反应是找 `totp`，
+所以两个入口都留着。
 
 **agent 遇到授权问题时，先用这两个，不要弹框问用户。**
-详细的决策树见 [SKILL.md](../SKILL.md) 的「agent 遇到 GitHub 授权，怎么办」章节。
+详细的决策树见 [SKILL.md](../SKILL.md)，完整的通路表见
+[github-auth.md](github-auth.md)。
