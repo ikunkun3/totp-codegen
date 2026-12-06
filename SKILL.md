@@ -149,6 +149,83 @@ mklink /J "%USERPROFILE%\.dsh\totp" "D:\ai\work\dsh\work\totp-codegen"
 **不适用于**：短信验证码、邮箱验证码、Passkey、硬件密钥（YubiKey）。
 这些不走 TOTP 算法，本 skill 算不出来。
 
+## 🔑 agent 遇到 GitHub 授权，怎么办（别问用户）
+
+**这是最容易被写错的一步。** agent 一看到 `gh auth status` 报错
+`token in keyring is invalid`、或者 push 报 `Invalid username or token`，
+就停下来弹个框问用户「要 PAT 还是开浏览器登录」—— **这是多余的**。
+
+本机已经有可用的 token，直接取，不要问。
+
+### 授权决策树（按顺序试，第一个成功的就用）
+
+```
+需要 GitHub 授权
+  │
+  ├─ 1. 只是 git push/pull？
+  │     → 直接 git push。凭据管理器里有 token，什么都不用做。
+  │
+  ├─ 2. 要用 gh CLI（建仓库、发 release、调 API）？
+  │     → 用 ghx，不要直接用 gh
+  │       ghx api user --jq .login
+  │       ghx release create v1.0.0 --title "..." --notes-file notes.md
+  │     ghx 会自动从凭据管理器取 token 塞进 GH_TOKEN，
+  │     绕开 gh keyring 失效的问题。
+  │
+  ├─ 3. 要在网页上过 sudo 模式（建 PAT、删仓库、改设置）？
+  │     → 先取码，再填，中间别插别的操作
+  │       totp --json          → {"code":"372387","remaining":10,...}
+  │       page.fill("#app_totp", code)
+  │       点文本为 Verify 的按钮
+  │
+  └─ 4. 以上都不行才问用户
+        （比如 token 真的过期了，需要用户去重新生成）
+```
+
+### ghx 是什么
+
+`gh` 的包装器，解决「keyring token 失效但别处有好 token」这个高频问题。
+
+```bash
+ghx api user --jq .login
+ghx repo create my-repo --public
+ghx release create v1.0.0 --title "..." --notes-file notes.md
+ghx pr list -R owner/repo
+```
+
+**token 查找顺序**（自动，不用配置）：
+
+| # | 来源 | 说明 |
+|---|---|---|
+| 1 | `GH_TOKEN` / `GITHUB_TOKEN` 环境变量 | 显式指定优先 |
+| 2 | `~/.dsh/gh-token.txt` | 第一行，`#` 开头算注释 |
+| 3 | `git credential fill` | Windows 凭据管理器 / macOS keychain |
+| 4 | `gh auth token` | 兜底，可能就是失效的那个 |
+
+想看它用的哪个：`set GHX_VERBOSE=1` 再跑。
+
+脚本位置：`scripts/ghx.py`（纯标准库，无依赖）。
+
+### 为什么不要问用户
+
+实测过的真实场景：隔壁对话里 agent 卡在 `gh` keyring 失效，
+弹了个「粘贴 PAT / 开浏览器登录」的二选一给用户。
+而实际上 `git credential fill` 里就躺着有效 token，
+一条 `ghx` 就解决了。**问用户之前，先把这四条路走完。**
+
+### 如果 token 真的过期了
+
+`ghx api user` 报 401，那才是真的需要处理：
+
+1. 取码：`totp --json`
+2. 浏览器打开 https://github.com/settings/tokens
+3. 过 sudo 模式（填刚才那个码）
+4. Generate new token (classic)，勾 `repo` + `workflow`
+5. 复制 token，一次就没了
+6. `echo ghp_xxx > %USERPROFILE%\.dsh\gh-token.txt`
+
+然后 `ghx` 和 `git push` 都自动用新的。
+
 ## 安装
 
 放到 skill 目录即可，纯标准库，Python 3.8+ 就能跑：

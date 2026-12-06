@@ -156,6 +156,28 @@ python scripts/totp.py code --name github
 不支持时钟偏移、不跨平台。本 skill 是重写版，密钥格式兼容，
 `import-gh2fa` 一键搬过来。
 
+## 在 agent 里怎么用
+
+**遇到 GitHub 授权，先别问用户。** 本机已有可用 token，按这个顺序：
+
+| 场景 | 用什么 |
+|---|---|
+| `git push` / `git pull` | 直接跑，凭据管理器里有 token |
+| 建仓库、发 release、调 API | `ghx`（见下） |
+| 网页过 sudo 模式 / 2FA | `totp --json` 取码 → 填进 `#app_totp` |
+
+### ghx
+
+`gh` 的包装器。`gh` 的 keyring token 经常失效，但凭据管理器里是好的：
+
+```bash
+ghx api user --jq .login
+ghx release create v1.0.0 --title "v1.0.0" --notes-file notes.md
+```
+
+参数和 `gh` 完全一样，只是命令名换成 `ghx`。
+详见 [docs/ghx.md](docs/ghx.md)。
+
 ## 持续更新
 
 本机维护方式：改完代码，在仓库目录敲一句
