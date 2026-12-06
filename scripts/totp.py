@@ -500,11 +500,11 @@ def cmd_backup_status(a):
         print(f"  {n:<20} {time.strftime('%Y-%m-%d %H:%M', time.localtime(mt))}")
     print()
 
-    # 找备份：默认看 D:\backup，找不到再让用户自己指
+    # 找备份：默认看几个常见位置，找不到再让用户自己指
     cands = [a.backup] if a.backup else [
-        r"D:\backup\totp-backup.json",
-        r"D:\backup\totp\totp-backup.json",
         os.path.join(os.path.expanduser("~"), "totp-backup.json"),
+        os.path.join(os.path.expanduser("~"), "Downloads", "totp-backup.json"),
+        os.path.join(os.path.expanduser("~"), "Documents", "totp-backup.json"),
     ]
     found = next((p for p in cands if p and os.path.isfile(p)), None)
 
@@ -638,7 +638,7 @@ def cmd_auth(a):
     ghx = os.path.join(here, "ghx.py")
     if not os.path.isfile(ghx):
         print(f"找不到 {ghx}")
-        print("本机版本在 %USERPROFILE%\\.dsh\\bin\\ghx.py")
+        print("把 ghx.py 放到和 totp.py 同一个目录即可（scripts/ 下）。")
         return 1
     args = a.rest or ["doctor"]
     return subprocess.call([sys.executable, ghx] + args)

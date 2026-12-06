@@ -60,7 +60,7 @@ ghx whoami        # 只看当前选中的 token：谁、什么 scope、什么时
 === push 通路实测 ===
   ✓ 匿名 git 读通路正常
 === SSH 通路 ===
-  有公钥: C:\Users\ROG\.ssh\id_ed25519.pub
+  有公钥: ~/.ssh/id_ed25519.pub
 === TOTP ===
   ✓ 可用
     github               OK         727679  (0s)
@@ -79,7 +79,7 @@ ghx whoami        # 只看当前选中的 token：谁、什么 scope、什么时
 `whoami` 输出：
 
 ```
-来源: 文件 C:\Users\ROG\.dsh\gh-token.txt
+来源: 文件 ~/.dsh/gh-token.txt
 用户: ikunkun3
 scope: repo, workflow
 到期: 2027-01-04 06:18:59 UTC

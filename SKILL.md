@@ -137,8 +137,8 @@ fatal: unable to access '...': Recv failure: Connection was reset
 hosts 要管理员改不了，所以走本地 CONNECT 代理钉 IP：
 
 ```bash
-python C:\Users\ROG\.dsh\bin\ghpin.py --probe       # 探测可用 IP
-python C:\Users\ROG\.dsh\bin\ghpin.py --port 8899   # 起代理
+python scripts/ghpin.py --probe       # 探测可用 IP
+python scripts/ghpin.py --port 8899   # 起代理
 git -c http.proxy=http://127.0.0.1:8899 push
 ```
 
@@ -189,10 +189,10 @@ https://github.com/settings/security → Two-factor authentication → Enable
 
 ```bash
 # ① 导出（一次性，会问你要一个密码）
-python scripts/totp.py export --out D:\backup\totp-backup.json
+python scripts/totp.py export --out ~/totp-backup.json
 
 # ② 重装系统后
-python scripts/totp.py restore --in D:\backup\totp-backup.json
+python scripts/totp.py restore --in ~/totp-backup.json
 ```
 
 备份文件长这样（密码不写在里面）：
@@ -227,7 +227,7 @@ python scripts/totp.py restore --in D:\backup\totp-backup.json
 
 ```
 □ totp backup-status               # 看本机账号 + 备份在不在
-□ totp export --out D:\backup\totp-backup.json   # 导出
+□ totp export --out ~/totp-backup.json   # 导出
 □ 密码记牢（别写在文件旁边）
 □ 恢复码另存一份
 □ 新机器上 pip 都不用装，直接 python totp.py restore --in ...
@@ -243,25 +243,12 @@ totp                # 直接出 github 的 6 位数
 totp --json         # {"code":"141409","remaining":17,...}
 totp list           # 所有账号 + 当前码
 totp backup-status  # 本机账号 + 备份状态
-totp export --out D:\backup\totp-backup.json
+totp export --out ~/totp-backup.json
 ```
 
-**实现**：`C:\Users\ROG\.dsh\bin\totp.cmd`（已在用户 PATH 里），
-它指向 `C:\Users\ROG\.dsh\totp\scripts\totp.py`。
-
-⚠️ `C:\Users\ROG\.dsh\totp` 是 **junction**（目录联接），不是副本：
-```
-C:\Users\ROG\.dsh\totp  →  D:\ai\工作区\dsh\工作\totp-codegen
-```
-建它的原因：`.cmd` 里写中文路径时，cmd 用 GBK 读文件、用 ANSI 解析路径，
-中文目录名会变乱码导致找不到脚本。走纯 ASCII 的 junction 路径绕开这个坑。
-
-重装系统后 junction 会没，重建：
-
-```bat
-mklink /J "%USERPROFILE%\.dsh\totp" "D:\ai\work\dsh\work\totp-codegen"
-```
-（或者干脆把仓库 clone 到 `%USERPROFILE%\.dsh\totp`，连 junction 都不用）
+`totp` 是 `python scripts/totp.py` 的别名。想让 `totp` 全局可跑，把仓库 clone
+到 `%USERPROFILE%\.dsh\skills\totp-codegen` 并加一个指向 `scripts/totp.py` 的
+`totp` 快捷命令，或直接用 `python scripts/totp.py ...`。
 
 ## 什么时候用
 
@@ -383,12 +370,12 @@ python scripts/totp.py list
 
 ### 从旧版 PowerShell 脚本迁移
 
-本机原来有个 `C:\Users\ROG\Documents\gh2fa\gh2fa.ps1`，
+本机原来有个 `gh2fa.ps1`（PowerShell 版），
 密钥在 `%APPDATA%\gh2fa\secret.dat`。一条命令迁过来：
 
 ```bash
 python scripts/totp.py import-gh2fa --name github
-# 已迁移到 C:\Users\ROG\AppData\Roaming\totp\secrets\github.dat
+# 已迁移到 %APPDATA%\totp\secrets\github.dat
 # 当前验证码: 551521
 ```
 
@@ -518,7 +505,7 @@ code = HOTP(K, T) = 动态截断(HMAC-H(K, T)) mod 10^digits
 
 ## 与 gh2fa.ps1 的关系
 
-本机原有的 `C:\Users\ROG\Documents\gh2fa\gh2fa.ps1`（2026-12-04 做）是
+本机原有的 `gh2fa.ps1`（PowerShell 版，2026-12-04 做）是
 PowerShell 实现，功能正确（RFC 自检 15/15），但只支持单账号、
 不支持时钟偏移、不跨平台。
 

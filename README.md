@@ -59,10 +59,10 @@ GitHub 也不会再给你 setup key。
 
 ```bash
 # 一次性导出（会问一个密码，这个密码重装后要用）
-python scripts/totp.py export --out D:\backup\totp-backup.json
+python scripts/totp.py export --out ~/totp-backup.json
 
 # 重装系统后（新机器不用装任何依赖）
-python scripts/totp.py restore --in D:\backup\totp-backup.json
+python scripts/totp.py restore --in ~/totp-backup.json
 ```
 
 备份用 PBKDF2-SHA256(60万轮) + HMAC-SHA256 流加密 + HMAC 认证标签，
@@ -96,6 +96,14 @@ TOTP 就是个纯算法，本地算一遍就行。
 ```bash
 git clone <this-repo> ~/.dsh/skills/totp-codegen     # DSH
 git clone <this-repo> ~/.claude/skills/totp-codegen  # Claude Code
+```
+
+或一条命令自动探测并安装：
+
+```bash
+python install.py            # 自动探测 skill 目录并复制
+python install.py --link     # 开发模式：目录联接，改一处生效
+python install.py --cli      # 额外创建全局 totp 命令
 ```
 
 也可以当命令行工具直接用：
@@ -209,17 +217,14 @@ ghx release create v1.0.0 --title "v1.0.0" --notes-file notes.md
 
 ## 持续更新
 
-本机维护方式：改完代码，在仓库目录敲一句
+维护方式：改完代码，在仓库目录敲一句
 
 ```bash
-publish "改了什么"
+python scripts/publish.py "改了什么"
 ```
 
-`publish` 是本机全局命令（`C:\Users\ROG\.dsh\bin\publish.cmd`），
 自动 `git add -A` → `git commit` → `git push`。
-
-凭据走 Windows 凭据管理器（`credential.helper=manager`），
-token 已存好，不用每次贴。
+凭据走 git 凭据管理器（`credential.helper=manager`），token 存好后不用每次贴。
 
 > 注意：如果你发现 `git push` 报 `Invalid username or token`，
 > 检查是不是被 gh CLI 的 helper 截胡了：
@@ -239,8 +244,8 @@ token 已存好，不用每次贴。
 手动用法：
 
 ```bash
-python C:\Users\ROG\.dsh\bin\ghpin.py --probe       # 看哪个 IP 通
-python C:\Users\ROG\.dsh\bin\ghpin.py --port 8899   # 起代理
+python scripts/ghpin.py --probe       # 看哪个 IP 通
+python scripts/ghpin.py --port 8899   # 起代理
 git -c http.proxy=http://127.0.0.1:8899 push
 ```
 

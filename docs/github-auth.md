@@ -66,7 +66,7 @@ git config --global --unset-all credential.https://github.com.helper
 ## §2 `~/.dsh/gh-token.txt`
 
 ```
-C:\Users\ROG\.dsh\gh-token.txt     40 字节，ACL 只给当前用户
+~/.dsh/gh-token.txt     40 字节，ACL 只给当前用户
 ```
 
 `ghx` 的**第二优先级**来源。第一优先级是 `GH_TOKEN` 环境变量。
@@ -334,8 +334,8 @@ fatal: unable to access 'https://github.com/.../': Recv failure: Connection was 
 **hosts 改不了**（要管理员），所以用本地 CONNECT 代理钉 IP：
 
 ```bash
-python C:\Users\ROG\.dsh\bin\ghpin.py --probe        # 探测哪个 IP 能连
-python C:\Users\ROG\.dsh\bin\ghpin.py --port 8899    # 起代理（后台）
+python scripts/ghpin.py --probe        # 探测哪个 IP 能连
+python scripts/ghpin.py --port 8899    # 起代理（后台）
 
 git -c http.proxy=http://127.0.0.1:8899 push
 ```
@@ -373,17 +373,16 @@ TLS 仍以 `github.com` 作 SNI —— 证书校验自然通过，git 完全无�
 GitHub 的 sudo 页面上，如果有 `Use your authenticator app` 的链接，
 点它就能切到 TOTP 输入框。
 
-## 附：本机文件位置
+## 附：文件位置（通用，不写死用户目录）
 
-| 东西 | 路径 |
+| 东西 | 位置 |
 |---|---|
-| token 文件 | `C:\Users\ROG\.dsh\gh-token.txt` |
-| ghx 脚本 | `C:\Users\ROG\.dsh\bin\ghx.py` + `ghx.cmd` |
-| totp 脚本 | `C:\Users\ROG\.dsh\bin\totp.py` + `totp.cmd` |
-| ghpin 代理 | `C:\Users\ROG\.dsh\bin\ghpin.py`（§8 用） |
-| publish 脚本 | `C:\Users\ROG\.dsh\bin\publish.py` + `publish.cmd` |
-| TOTP 密钥 | `%APPDATA%\totp\secrets\github.dat`（DPAPI 加密） |
-| SSH 密钥 | `C:\Users\ROG\.ssh\id_ed25519`（**未注册到 GitHub**） |
-| 恢复码 | `C:\Users\ROG\Documents\gh2fa\recovery-codes.txt` |
-| 加密备份 | `D:\backup\totp-backup.json` |
-| 备忘录文本 | `D:\backup\手机备忘录-复制这段.txt` |
+| token 文件 | `~/.dsh/gh-token.txt` |
+| ghx 脚本 | 本仓库 `scripts/ghx.py` |
+| totp 脚本 | 本仓库 `scripts/totp.py` |
+| ghpin 代理 | 本仓库 `scripts/ghpin.py`（§8 用） |
+| publish 脚本 | 本仓库 `scripts/publish.py` |
+| TOTP 密钥 | `%APPDATA%\totp\secrets\<name>.dat`（Windows，DPAPI）/ `~/.config/totp/secrets/`（其他平台） |
+| SSH 公钥 | `~/.ssh/id_ed25519.pub` |
+| 恢复码 | 开启 2FA 时 GitHub 显示的那 10 个（每个只能用一次） |
+| 加密备份 | 自己 `export` 时选的目标路径（建议 U 盘 / 另一台电脑） |
